@@ -27,10 +27,10 @@ jobs:
       matrix:
         build:
           - rocm_version: "10.1"
-            # This fork builds its own master: the upstream checkpoint tags
-            # (2026xxxx) only exist in mixa3607/ML-gfx906, and the source tree
-            # below them predates the v0.2.16 layout.
-            release_tag: "master"
+            # A repository checkpoint tag, like the other subprojects: the
+            # Strata source version is the separate STRATA_BRANCH below, so a
+            # new upstream release needs no commit here.
+            release_tag: "20261128223900"
     env:
       STRATA_REPO: "https://github.com/Niko1221/Strata.git"
       STRATA_ROCM_VERSION: "${{ matrix.build.rocm_version }}"
