@@ -1,8 +1,9 @@
 # Strata gfx906
 
 [Strata](https://github.com/Niko1221/Strata) inference image for AMD `gfx906`.
-The engine, the Hy4-Flash engine and a picture reader are built from source into
-the image; model weights are downloaded separately.
+Two engines and a picture reader are built from source into the image: the Strata
+engine (Qwen3.8-Flash-Next) and the Qwen4-35B-A3B engine (the `q4_lite` shape);
+model weights are downloaded separately.
 
 > **Community-maintained subproject.** This `strata/` subproject is **not
 > maintained by the repository owner ([mixa3607](https://github.com/mixa3607))**;
@@ -17,9 +18,11 @@ Requires Docker Buildx and a ROCm base image that still ships gfx906 kernels
 `docker.io/mixa3607/rocm-gfx906:10.1-complete`.
 
 The recipe is the gfx906 source build of
-[`docs/AMD_HIP.md`](https://github.com/Niko1221/Strata/blob/v0.2.22/docs/AMD_HIP.md):
+[`docs/AMD_HIP.md`](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/AMD_HIP.md):
 `-DSTRATA_HIP_GFX906=ON` on `engine/`, a reader from `terminal/tools/vision`,
-both packaged with `tools/packaging/package_engine.py`.
+both packaged with `tools/packaging/package_engine.py`. The engine is built
+twice: the default Flash-Next geometry and `-DSTRATA_GEOMETRY=q4_lite`
+(Qwen4-35B-A3B, see below).
 
 `engine/` is configured with `-DSTRATA_BUILD_INKLING=OFF`: `STRATA_HIP_GFX906`
 forces `STRATA_ENABLE_CUDA` on (every `.cu` is compiled as HIP) and the
@@ -28,42 +31,70 @@ flag with `enable_language(CUDA)` and stops configure at `Failed to find nvcc`.
 The image does not package `strata-inkling`, and upstream's own
 `tools/docker/Dockerfile.src` exposes the same switch as `BUILD_INKLING`.
 
-The current preset is Strata `v0.2.22`, built with
-`build-context/patch/v0.2.22.patch`. Since `v0.2.17` upstream maps the two HIP
+The current preset is Strata `v0.2.28`, built with
+`build-context/patch/v0.2.28.patch`. Since `v0.2.17` upstream maps the two HIP
 stream-priority aliases the gfx906 build uses and lists `gfx906` in the
 architectures the Terminal accepts, both of them fixes from the
 `shjszwh/mi50-Strata` fork, so the patch carries only what is still missing:
-`cudaDeviceGetP2PAttribute`, `cudaDeviceP2PAttr`,
-`cudaDevP2PAttrNativeAtomicSupported` and `cudaDeviceGetPCIBusId`, which the
-peer-access code added after `v0.2.16` uses
-(`engine/src/core/peer_experts.cpp`). It also keeps `strata-hy4`'s GPU sources
-(`*.hip.cpp`, HIP code already) from being handed to nvcc on gfx906: with
-`STRATA_HIP_GFX906` the `STRATA_ENABLE_CUDA` flag that selects them would pick
-`LANGUAGE CUDA` (`engine/CMakeLists.txt:968`). The third hunk is
-`engine/src/hy4flash/run/hy4_gpu.h`, the Hy4-Flash kernel routing for gfx906
-(see "Hy4-Flash engine" below). `build-context/patch/empty.patch`
-is for a release that needs none; a release that needs another one gets a patch
-file named after it and a preset bump.
 
-## Hy4-Flash engine
+- `cudaDeviceGetP2PAttribute`, `cudaDeviceP2PAttr`,
+  `cudaDevP2PAttrNativeAtomicSupported` and `cudaDeviceGetPCIBusId`, which the
+  peer-access code added after `v0.2.16` uses
+  (`engine/src/core/peer_experts.cpp`; upstream PR
+  [Niko1221/Strata#7121](https://github.com/Niko1221/Strata/pull/7121)).
+- The gfx906 toolchain force-includes the compat `cuda_runtime.h` into every HIP
+  translation unit (`engine/cmake/backends/hip.cmake`). nvcc injects its runtime
+  header implicitly and clang HIP does not; upstream's wave32 HIP backend solves
+  this with `strata_hip_runtime`, the gfx906 toolchain had no equivalent. Since
+  `v0.2.25` the `q4_lite` geometry's `kv_fp8.hpp` reaches `qsa.cu` through
+  `kv_stream.hpp` ahead of its own `<cuda_runtime.h>` and uses `__forceinline__`
+  there, which stopped every daily build at `unknown type name '__forceinline__'`
+  (the `uint8_t` errors after it are the same parse cascade).
 
-`STRATA_BUILD_HY4=1` (the default) builds `strata-hy4` next to `strata` and
-packages it as its own component under `components/shapes/hy4/engine/`
-(`0.1.69-…-hip-gfx906-hy4`, `package_engine.py --shape hy4`), beside the Strata
-engine's `components/engine/` — the layout upstream's release images use. `0`
-builds and ships `strata` alone.
+`build-context/patch/empty.patch` is for a release that needs none; a release
+that needs another one gets a patch file named after it and a preset bump.
 
-The engine is built, packaged and start-checked (`strata-hy4 --version` in the
-image), and **verified on real gfx906 hardware** (2× MI50): the patch's
-`hy4_gpu.h` hunk routes it to the sdot4/fdot2 kernel set (`HY4_MMA` 0 in both
-compile passes) and adds the logical 32-lane shuffle contract the Strata engine
-itself uses, and Hy4-Flash SQ-128 then serves correct Chinese at about
-10 tok/s decode and 37 tok/s prefill with the dfly2 drafter active. Without it
-the `!HY4_DEV_WMMA` wmma stub computes nothing on gfx906 and the model answers
-in random tokens. Run it with `strata-hy4 --gpus 0,1` as
-[`docs/AMD_HIP.md`](https://github.com/Niko1221/Strata/blob/v0.2.22/docs/AMD_HIP.md#hy4-flash-experts-on-multiple-amd-gpus)
-describes. A package with no picture reader is what a shape component gets, so
-the image's component check starts `strata-hy4` instead of requiring a reader.
+## Qwen4-35B-A3B engine (q4_lite)
+
+Qwen4-35B-A3B is the `qwen4exp` architecture at the `q4_lite` geometry, so its
+engine is the same Strata source configured with `-DSTRATA_GEOMETRY=q4_lite`
+(`cmake/strata_geometry.cmake`) in a second build tree. It is packaged as the
+shape component `strata-q4-lite` under `components/shapes/q4_lite/engine/`
+(`package_engine.py --shape q4_lite`), beside the Strata engine's
+`components/engine/` — the layout upstream's release images use
+(`terminal/strata_control/shape_engine.py`). The Terminal picks it by the model:
+`FAMILY=qwen4-35b-a3b` runs on this component, `FAMILY=unsloth`
+(Qwen3.8-Flash-Next) on the main engine.
+
+Unlike the custom Hy4-Flash runner, `q4_lite` is a compile of the Strata engine:
+the package passes the same hipBLASLt tuning check and carries the same picture
+reader, and the image's component check asks the engine its geometry
+(`strata --geometry` must answer `q4_lite`, the same check the Terminal runs when
+a shape engine is installed). The geometry adds the Loop adapter
+(`STRATA_WITH_LOOP`, `loop_adapter.cu`) and the fp8 KV code the patch's
+force-include keeps compiling; `STRATA_Q4_OPT` stays off (its fused router kernel
+is CUDA-only).
+
+**GGUF-only.** Upstream's `q4_lite` package also carries `strata-q4-lite`, the
+standalone host of the owner's `.strata` packs (Compact / Balanced / Ultra). That
+program's `Q4LITE_HIP` lane is wave32 WMMA code (gfx11/gfx12) with no gfx906 path,
+so it is not built here: the Unsloth GGUF builds (`UD-Q4_K_XL`, `UD-IQ4_XS`,
+`UD-IQ3_XXS`, ...) run on the component's `strata` program, and a `.strata` pack
+says "needs a newer engine" — the Terminal's own words for a package without that
+program (`shape_engine.check_program`), not a broken install.
+
+The engine is built, packaged and start-checked in the image (`strata --version`,
+`strata --geometry`, library resolution). **Not yet verified on real gfx906
+hardware**: the first real-card run (2× MI50, a GGUF build, Chinese sanity and
+tok/s) is the open step; until it is done, treat this component as built, not
+measured.
+
+The Hy4-Flash engine (`strata-hy4`) is no longer part of this image. Its gfx906
+kernel routing (the sdot4/fdot2 set, verified on 2× MI50 at the `v0.2.22` preset:
+SQ-128 served correct Chinese at about 10 tok/s decode) lives in the
+`shjszwh/mi50-Strata` fork and upstream PR
+[Niko1221/Strata#7121](https://github.com/Niko1221/Strata/pull/7121); the
+`v0.2.22` preset's images remain on the registry for whoever needs it.
 
 `STRATA_PICTURE_READER` picks the reader the component carries:
 
@@ -90,12 +121,13 @@ export STRATA_CMAKE_HIP_FLAGS="-mllvm -amdgpu-sched-strategy=max-ilp"
 
 ## Run
 
-[upstream Docker documentation](https://github.com/Niko1221/Strata/blob/v0.2.22/docs/DOCKER.md).
+[upstream Docker documentation](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/DOCKER.md).
 
-`docker-compose.example.yaml` starts the Strata engine;
-`docker-compose.hy4.example.yaml` starts the Hy4-Flash engine from the component
-this image carries, and has a one-shot `hy4-info` service that only reads the
-model header and the Vision shard (`strata-hy4 --info`, no server).
+`docker-compose.example.yaml` starts the Strata engine (Qwen3.8-Flash-Next);
+`docker-compose.q4lite.example.yaml` starts Qwen4-35B-A3B from the `q4_lite`
+component this image carries (`FAMILY: qwen4-35b-a3b`, the Unsloth GGUF; setup
+prepares the trunk view, the expert pack and the MTP draft runtime on first
+start).
 
 ### Pictures
 
@@ -108,7 +140,8 @@ from the ROCm runtime, takes no VRAM from the experts (the GPU reader keeps abou
 - The reader weights (`mmproj`, about 0.9 GB) are the family's pinned projector
   (`terminal/strata_control/pictures.py`): families `qwen`, `coder`, `unsloth` and
   `gyro` read `mmproj-Qwen3.8-Flash-Next-BF16.gguf`, family `swift` reads
-  `mmproj-Swift-Qwen3.8-Flash-Next-BF16.gguf`. A copy of that same file under
+  `mmproj-Swift-Qwen3.8-Flash-Next-BF16.gguf`, family `qwen4-35b-a3b` reads
+  `mmproj-BF16.gguf` (`qwen4_family.GGUF_FILES`). A copy of that same file under
   another name, in the model folder or the folder above it, is accepted (same
   size, then the pinned SHA-256 is checked); a projector of another model is not
   used, whatever its name is, and pictures stay off for it.
