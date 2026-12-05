@@ -1,0 +1,87 @@
+# Qwen4-35B-A3B test stack for the gfx906 image (the q4_lite shape engine is
+# packaged as its own component under components/shapes/q4_lite/engine/, see
+# README.md "Qwen4-35B-A3B engine").
+#
+#   export STRATA_IMAGE=ghcr.io/shjszwh/strata-gfx906:v0.2.28-rocm-10.1-YOUR_TAG
+#   export RENDER_GID=$(getent group render | cut -d: -f3)
+#   mkdir -p models data
+#   docker compose -f docker-compose.q4lite.example.yaml up strata-q4lite
+#
+# The model is Unsloth's GGUF (FAMILY: qwen4-35b-a3b). The files go in ./models,
+# read-only; with MODEL_PATH set and a file absent, the start stops with "is
+# missing" instead of downloading:
+#   Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf   24.7 GB   the weights
+#   Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf   11.5 GB   the PLE / n-gram table
+#   mmproj-BF16.gguf                               0.9 GB    the picture reader (VISION=cpu)
+# Smaller quants: MODEL: UD-IQ4_XS (20.5 GB shard 1) or UD-IQ3_XXS (17.2 GB);
+# each has its own shard 2 (the PLE table of that quant).
+#
+# Setup prepares the GGUF for the engine on first start (the trunk view, the
+# expert pack and the MTP draft runtime, about 27 GB of extra disk and a few
+# minutes; the draft runtime is built from the public Qwen repo, so the first
+# start needs network access to Hugging Face).
+#
+# Verified on 2x MI50 (README.md "Qwen4-35B-A3B engine"): with DRAFTING=mtp,
+# VISION=cpu and PARALLEL=4 below, one request decodes at ~72 tok/s (MTP), two
+# concurrent requests ~106 tok/s aggregate and four ~163 tok/s aggregate
+# (pipelined plain decode, 100% expert cache hit). That benchmark used a 512 K
+# context and the lossless BF16 engram table; the defaults here start at 32 K
+# with the quant's own PLE table. See "Advanced" at the bottom for those edits.
+#
+# This image's q4_lite component is GGUF-only: the standalone strata-q4-lite
+# host of the .strata packs (Compact / Balanced / Ultra) is wave32 WMMA code
+# with no gfx906 path, so those packs say "needs a newer engine" here.
+
+services:
+  strata-q4lite:
+    image: ${STRATA_IMAGE:?set STRATA_IMAGE}
+    container_name: strata-q4lite
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - "${RENDER_GID:?set RENDER_GID}"
+    shm_size: 2gb
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    stop_grace_period: 120s
+    volumes:
+      - ./models:/models:ro
+      - ./data:/data
+    environment:
+      FAMILY: qwen4-35b-a3b
+      MODEL: UD-Q4_K_XL
+      MODEL_PATH: /models
+      # Both cards are auto-detected for the layer split. Setting GPUS: "0,1"
+      # also works, but a saved config whose card list differs from GPUS is
+      # rebuilt on start; leaving it unset keeps hand-edited args across restarts.
+      CONTEXT: 32k
+      VISION: "cpu"        # pictures read on the CPU, no VRAM taken from experts
+      DRAFTING: "mtp"      # MTP speculative decode for a single request (~+30%)
+      PARALLEL: "4"        # engine batch slots; concurrent requests pipeline
+      # LOOP: "on" runs the Loop (2 steps) adapter this engine carries
+      # (Qwen4-35B-A3B only; off unless asked, and the draft layer is off while
+      # Loop is on). Left at its default here.
+    ports:
+      - "127.0.0.1:8080:8080"
+
+# Advanced — the README benchmark configuration. After the first start prepares
+# data/install/strata-qwen4-35b-a3b-ud-q4_k_xl.json, hand-edit its "args" list and
+# `docker restart strata-q4lite` (setup keeps args it did not write itself):
+#   --max-context 512000 --rope-scaling yarn --rope-scale 1.95
+#       512 K context. YaRN is required above the 262144 trained window; setup
+#       does not add it, so without these the engine warns "no rope scaling".
+#   --vram-reserve-mib 256
+#       Leaves more VRAM for the expert cache (default reserve is 512 MiB).
+#   --ple-gguf /models/engram/Qwen4-35B-A3B-engram-BF16.gguf_file
+#       Optional. The lossless BF16 PLE table (~41 GB, pinned in RAM); mount it
+#       under ./models/engram first. If RAM is not abundant, skip this: the
+#       quant's own shard-2 PLE table (the default, ~11.5 GB for UD-Q4_K_XL)
+#       needs ~30 GB less RAM and decodes at essentially the same speed (the
+#       table is RAM-resident either way), greatly lowering the deployment
+#       footprint. BF16 only buys lossless precision (RMSE 0 vs ~0.076).
+# Leave --batch-mtp OFF: it forces --batch-groups 0 and disables the multi-slot
+# pipeline, lowering concurrent throughput. A single request uses MTP regardless.

@@ -1,0 +1,41 @@
+diff --git a/engine/cmake/backends/hip.cmake b/engine/cmake/backends/hip.cmake
+index d3c0ca0fd..5b7772908 100644
+--- a/engine/cmake/backends/hip.cmake
++++ b/engine/cmake/backends/hip.cmake
+@@ -20,6 +20,13 @@ macro(strata_hip_gfx906_toolchain)
+   set(CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat)
+   include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat)
+   add_compile_definitions(STRATA_HIP_GFX906=1)
++  # nvcc injects cuda_runtime.h into every translation unit; clang HIP does not. The wave32 HIP backend force-includes its
++  # shim (strata_hip_runtime, cmake/hip_backend.cmake); the gfx906 toolchain does the same, so a header included before
++  # <cuda_runtime.h> still sees the HIP runtime: kv_fp8.hpp (0.2.25+) uses __forceinline__ under __HIPCC__, and qsa.cu
++  # includes it through kv_stream.hpp ahead of its own <cuda_runtime.h> ("unknown type name '__forceinline__'", then
++  # uint8_t parsed as a declarator). The host CXX pass needs none of it (__HIPCC__ is off there).
++  file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat/cuda_runtime.h" _strata_gfx906_force)
++  add_compile_options("$<$<COMPILE_LANGUAGE:HIP>:-include>" "$<$<COMPILE_LANGUAGE:HIP>:${_strata_gfx906_force}>")
+   message(STATUS "Strata: HIP (gfx906 compat) enabled, arch ${CMAKE_HIP_ARCHITECTURES}")
+   set(_strata_gpu_runtime_target CUDA::cudart)
+   set(_strata_gpu_blas_target CUDA::cublas)
+diff --git a/engine/include/strata/platform/hip_compat/strata_hip.h b/engine/include/strata/platform/hip_compat/strata_hip.h
+index ee9b22599..3e3081c8f 100644
+--- a/engine/include/strata/platform/hip_compat/strata_hip.h
++++ b/engine/include/strata/platform/hip_compat/strata_hip.h
+@@ -28,6 +28,7 @@
+ #define cudaSuccess hipSuccess
+ #define cudaErrorNotReady hipErrorNotReady
+ #define cudaErrorMemoryAllocation hipErrorOutOfMemory
++#define cudaErrorInvalidValue hipErrorInvalidValue
+ #define cudaErrorStreamCaptureUnsupported hipErrorStreamCaptureUnsupported
+ #define cudaErrorPeerAccessAlreadyEnabled hipErrorPeerAccessAlreadyEnabled
+ #define cudaStream_t hipStream_t
+@@ -98,6 +99,10 @@ inline hipError_t strata_device_get_attribute(int* v, hipDeviceAttribute_t a, in
+ #define cudaDeviceCanAccessPeer hipDeviceCanAccessPeer
+ #define cudaDeviceEnablePeerAccess hipDeviceEnablePeerAccess
+ #define cudaDeviceDisablePeerAccess hipDeviceDisablePeerAccess
++#define cudaDeviceGetP2PAttribute hipDeviceGetP2PAttribute
++#define cudaDeviceP2PAttr hipDeviceP2PAttr
++#define cudaDevP2PAttrNativeAtomicSupported hipDevP2PAttrNativeAtomicSupported
++#define cudaDeviceGetPCIBusId hipDeviceGetPCIBusId
+ #define cudaDeviceGetStreamPriorityRange hipDeviceGetStreamPriorityRange
+ #define cudaDriverGetVersion hipDriverGetVersion
+ #define cudaRuntimeGetVersion hipRuntimeGetVersion
