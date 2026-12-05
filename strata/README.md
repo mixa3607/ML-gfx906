@@ -50,6 +50,14 @@ architectures the Terminal accepts, both of them fixes from the
   `kv_stream.hpp` ahead of its own `<cuda_runtime.h>` and uses `__forceinline__`
   there, which stopped every daily build at `unknown type name '__forceinline__'`
   (the `uint8_t` errors after it are the same parse cascade).
+- `cudaErrorInvalidValue` → `hipErrorInvalidValue` in the compat shim
+  (`engine/include/strata/platform/hip_compat/strata_hip.h`). The shim maps the
+  error enums the gfx906 build uses but this one was missing: `gdn_chunk.cu`
+  (the GDN chunked recurrence) returns it on the HIP branch, where there is no
+  wmma variant, and the build stopped at `use of undeclared identifier
+  'cudaErrorInvalidValue'`. Upstream's wave32 HIP build force-includes the older
+  `strata/hip_compat` shim, which already carries the mapping; the gfx906
+  toolchain uses the `platform/hip_compat` one.
 
 `build-context/patch/empty.patch` is for a release that needs none; a release
 that needs another one gets a patch file named after it and a preset bump.

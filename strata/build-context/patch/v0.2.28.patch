@@ -17,10 +17,18 @@ index d3c0ca0fd..5b7772908 100644
    set(_strata_gpu_runtime_target CUDA::cudart)
    set(_strata_gpu_blas_target CUDA::cublas)
 diff --git a/engine/include/strata/platform/hip_compat/strata_hip.h b/engine/include/strata/platform/hip_compat/strata_hip.h
-index ee9b22599..d55092174 100644
+index ee9b22599..3e3081c8f 100644
 --- a/engine/include/strata/platform/hip_compat/strata_hip.h
 +++ b/engine/include/strata/platform/hip_compat/strata_hip.h
-@@ -98,6 +98,10 @@ inline hipError_t strata_device_get_attribute(int* v, hipDeviceAttribute_t a, in
+@@ -28,6 +28,7 @@
+ #define cudaSuccess hipSuccess
+ #define cudaErrorNotReady hipErrorNotReady
+ #define cudaErrorMemoryAllocation hipErrorOutOfMemory
++#define cudaErrorInvalidValue hipErrorInvalidValue
+ #define cudaErrorStreamCaptureUnsupported hipErrorStreamCaptureUnsupported
+ #define cudaErrorPeerAccessAlreadyEnabled hipErrorPeerAccessAlreadyEnabled
+ #define cudaStream_t hipStream_t
+@@ -98,6 +99,10 @@ inline hipError_t strata_device_get_attribute(int* v, hipDeviceAttribute_t a, in
  #define cudaDeviceCanAccessPeer hipDeviceCanAccessPeer
  #define cudaDeviceEnablePeerAccess hipDeviceEnablePeerAccess
  #define cudaDeviceDisablePeerAccess hipDeviceDisablePeerAccess
