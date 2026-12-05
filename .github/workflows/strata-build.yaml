@@ -3,6 +3,10 @@ name: Daily Strata build
 on:
   workflow_dispatch:
     inputs:
+      build_ref:
+        description: "ML-gfx906 ref to build from (empty = the BUILD_REF variable, else this fork's master). Name a branch such as qwen4-35b to debug its build."
+        required: false
+        default: ""
       strata_tag:
         description: "Strata tag to build (empty = the latest Strata release, resolved when the run starts). A tag such as v0.2.28; the image preset v0.2.28-rocm-10.1 is not a Strata ref."
         required: false
@@ -58,7 +62,7 @@ jobs:
       - name: Checkout repo
         uses: actions/checkout@v7
         with:
-          ref: ${{ vars.BUILD_REF || matrix.build.release_tag }}
+          ref: ${{ inputs.build_ref || vars.BUILD_REF || matrix.build.release_tag }}
           fetch-depth: 0
 
       - name: Install yq
