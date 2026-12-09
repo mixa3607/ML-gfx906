@@ -1,0 +1,95 @@
+diff --git a/engine/cmake/backends/hip.cmake b/engine/cmake/backends/hip.cmake
+index d3c0ca0fd..5b7772908 100644
+--- a/engine/cmake/backends/hip.cmake
++++ b/engine/cmake/backends/hip.cmake
+@@ -20,6 +20,13 @@ macro(strata_hip_gfx906_toolchain)
+   set(CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat)
+   include_directories(BEFORE ${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat)
+   add_compile_definitions(STRATA_HIP_GFX906=1)
++  # nvcc injects cuda_runtime.h into every translation unit; clang HIP does not. The wave32 HIP backend force-includes its
++  # shim (strata_hip_runtime, cmake/hip_backend.cmake); the gfx906 toolchain does the same, so a header included before
++  # <cuda_runtime.h> still sees the HIP runtime: kv_fp8.hpp (0.2.25+) uses __forceinline__ under __HIPCC__, and qsa.cu
++  # includes it through kv_stream.hpp ahead of its own <cuda_runtime.h> ("unknown type name '__forceinline__'", then
++  # uint8_t parsed as a declarator). The host CXX pass needs none of it (__HIPCC__ is off there).
++  file(TO_CMAKE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/include/strata/platform/hip_compat/cuda_runtime.h" _strata_gfx906_force)
++  add_compile_options("$<$<COMPILE_LANGUAGE:HIP>:-include>" "$<$<COMPILE_LANGUAGE:HIP>:${_strata_gfx906_force}>")
+   message(STATUS "Strata: HIP (gfx906 compat) enabled, arch ${CMAKE_HIP_ARCHITECTURES}")
+   set(_strata_gpu_runtime_target CUDA::cudart)
+   set(_strata_gpu_blas_target CUDA::cublas)
+diff --git a/engine/include/strata/platform/hip_compat/strata_hip.h b/engine/include/strata/platform/hip_compat/strata_hip.h
+index ee9b22599..2b7fd066b 100644
+--- a/engine/include/strata/platform/hip_compat/strata_hip.h
++++ b/engine/include/strata/platform/hip_compat/strata_hip.h
+@@ -26,6 +26,7 @@
+ // ---- runtime: types and constants ------------------------------------------------------------------------
+ #define cudaError_t hipError_t
+ #define cudaSuccess hipSuccess
++#define cudaErrorInvalidValue hipErrorInvalidValue
+ #define cudaErrorNotReady hipErrorNotReady
+ #define cudaErrorMemoryAllocation hipErrorOutOfMemory
+ #define cudaErrorStreamCaptureUnsupported hipErrorStreamCaptureUnsupported
+@@ -73,6 +74,7 @@
+ #define cudaDevAttrComputeCapabilityMajor hipDeviceAttributeComputeCapabilityMajor
+ #define cudaDevAttrComputeCapabilityMinor hipDeviceAttributeComputeCapabilityMinor
+ #define cudaDevAttrMaxSharedMemoryPerBlockOptin hipDeviceAttributeSharedMemPerBlockOptin
++#define cudaDevAttrIntegrated hipDeviceAttributeIntegrated
+ #define cudaDevAttrMemoryClockRate hipDeviceAttributeMemoryClockRate
+ #define cudaDevAttrGlobalMemoryBusWidth hipDeviceAttributeMemoryBusWidth
+ 
+@@ -98,6 +100,10 @@ inline hipError_t strata_device_get_attribute(int* v, hipDeviceAttribute_t a, in
+ #define cudaDeviceCanAccessPeer hipDeviceCanAccessPeer
+ #define cudaDeviceEnablePeerAccess hipDeviceEnablePeerAccess
+ #define cudaDeviceDisablePeerAccess hipDeviceDisablePeerAccess
++#define cudaDeviceGetP2PAttribute hipDeviceGetP2PAttribute
++#define cudaDeviceP2PAttr hipDeviceP2PAttr
++#define cudaDevP2PAttrNativeAtomicSupported hipDevP2PAttrNativeAtomicSupported
++#define cudaDeviceGetPCIBusId hipDeviceGetPCIBusId
+ #define cudaDeviceGetStreamPriorityRange hipDeviceGetStreamPriorityRange
+ #define cudaDriverGetVersion hipDriverGetVersion
+ #define cudaRuntimeGetVersion hipRuntimeGetVersion
+@@ -112,6 +118,7 @@ inline hipError_t strata_device_get_attribute(int* v, hipDeviceAttribute_t a, in
+ #define cudaMemcpy2DAsync hipMemcpy2DAsync
+ #define cudaMemset hipMemset
+ #define cudaMemsetAsync hipMemsetAsync
++#define cudaMemset2DAsync hipMemset2DAsync
+ // Mapped host memory is how the GPU and the CPU talk inside a running graph (the doorbells, the CPU experts'
+ // results, the verify flags): a kernel spins on a word the CPU writes, and the CPU on a word the kernel writes.
+ // On AMD that needs FINE-GRAINED (coherent) memory - coarse-grained host memory may sit in the GPU's L2 for the
+diff --git a/engine/src/kernels/cuda/verify_kernels.cu b/engine/src/kernels/cuda/verify_kernels.cu
+index d2cc0a333..96ad2dc8b 100644
+--- a/engine/src/kernels/cuda/verify_kernels.cu
++++ b/engine/src/kernels/cuda/verify_kernels.cu
+@@ -3485,6 +3485,9 @@ __global__ void mtp_greedy_select_prob_kernel(const float* __restrict__ logits,
+                        m_out, j, m_prob, si[0], ss[0], t, kMtpPickThreads);
+ }
+ 
++// The cluster launch is CUDA-only (sm_90+ cudaLaunchKernelEx); the HIP build keeps the plain
++// kernel below, exactly like qsa_select.cu's qsa_block_topk_cluster on this platform.
++#if !defined(__HIPCC__)
+ bool mtp_pick_cluster_ok(cudaStream_t stream, cudaLaunchConfig_t& cfg, cudaLaunchAttribute (&at)[1]) {
+     static std::atomic<int> ok[64]{};
+     int dev = 0;
+@@ -3516,6 +3519,7 @@ bool mtp_pick_cluster_ok(cudaStream_t stream, cudaLaunchConfig_t& cfg, cudaLaunc
+     }
+     return cur == 1;
+ }
++#endif  // !__HIPCC__
+ }  // namespace
+ 
+ void mtp_greedy_select_prob(const float* logits, int n_vocab, const int32_t* dvocab,
+@@ -3525,6 +3529,7 @@ void mtp_greedy_select_prob(const float* logits, int n_vocab, const int32_t* dvo
+                             void* scratch, void* stream) {
+     if (n_vocab <= 0 || logits == nullptr || scratch == nullptr) return;
+     cudaStream_t s = (cudaStream_t) stream;
++#if !defined(__HIPCC__)
+     cudaLaunchConfig_t cfg{};
+     cudaLaunchAttribute at[1];
+     if (mtp_pick_cluster_ok(s, cfg, at)) {
+@@ -3537,6 +3542,7 @@ void mtp_greedy_select_prob(const float* logits, int n_vocab, const int32_t* dvo
+         }
+         return;
+     }
++#endif  // !__HIPCC__
+     mtp_greedy_select_prob_kernel<<<kMtpPickBlocks, kMtpPickThreads, 0, s>>>(
+         logits, n_vocab, dvocab, R_src, R_stride, row_dev, R_dst, out_ids, out_probs,
+         tok_dst, m_out, j, m_prob, (MtpPickScratch*) scratch);

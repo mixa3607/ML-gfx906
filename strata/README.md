@@ -18,7 +18,7 @@ Requires Docker Buildx and a ROCm base image that still ships gfx906 kernels
 `docker.io/mixa3607/rocm-gfx906:10.1-complete`.
 
 The recipe is the gfx906 source build of
-[`docs/AMD_HIP.md`](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/AMD_HIP.md):
+[`docs/AMD_HIP.md`](https://github.com/Niko1221/Strata/blob/v0.2.29/docs/AMD_HIP.md):
 `-DSTRATA_HIP_GFX906=ON` on `engine/`, a reader from `terminal/tools/vision`,
 both packaged with `tools/packaging/package_engine.py`. The engine is built
 twice: the default Flash-Next geometry and `-DSTRATA_GEOMETRY=q4_lite`
@@ -31,8 +31,8 @@ flag with `enable_language(CUDA)` and stops configure at `Failed to find nvcc`.
 The image does not package `strata-inkling`, and upstream's own
 `tools/docker/Dockerfile.src` exposes the same switch as `BUILD_INKLING`.
 
-The current preset is Strata `v0.2.28`, built with
-`build-context/patch/v0.2.28.patch`. Since `v0.2.17` upstream maps the two HIP
+The current preset is Strata `v0.2.29`, built with
+`build-context/patch/v0.2.29.patch`. Since `v0.2.17` upstream maps the two HIP
 stream-priority aliases the gfx906 build uses and lists `gfx906` in the
 architectures the Terminal accepts, both of them fixes from the
 `shjszwh/mi50-Strata` fork, so the patch carries only what is still missing:
@@ -58,6 +58,23 @@ architectures the Terminal accepts, both of them fixes from the
   'cudaErrorInvalidValue'`. Upstream's wave32 HIP build force-includes the older
   `strata/hip_compat` shim, which already carries the mapping; the gfx906
   toolchain uses the `platform/hip_compat` one.
+- `cudaDevAttrIntegrated` → `hipDeviceAttributeIntegrated` and
+  `cudaMemset2DAsync` → `hipMemset2DAsync` (same shim), what `v0.2.29` added:
+  `qsa_select.cu`'s Strix-Halo gate reads the integrated flag inside its
+  `#if defined(__HIPCC__)` host block (the daily build stopped at
+  `use of undeclared identifier 'cudaDevAttrIntegrated'`), and `session.cpp`'s
+  deferred-GDN reset calls the 2D memset on the `!STRATA_USE_HIP` lane the
+  gfx906 build keeps. HIP spells both with the same names and signatures.
+- The MTP pick cluster launch stays CUDA-only
+  (`engine/src/kernels/cuda/verify_kernels.cu`): `v0.2.29`'s
+  `mtp_pick_cluster_ok` and the cluster branch of `mtp_greedy_select_prob` call
+  `cudaLaunchKernelEx`/`cudaFuncGetAttributes`/`cudaOccupancyMaxActiveClusters`
+  with `cudaLaunchConfig_t`/`cudaLaunchAttribute`, unguarded — the HIP compile
+  stops at the undeclared types. `qsa_select.cu` routes the same sm_90+
+  cluster pattern through `#if defined(__HIPCC__)` stubs, so this does the
+  same; the HIP build keeps the plain `mtp_greedy_select_prob_kernel` launch
+  (`STRATA_MTP_PICK_CLUSTER` is 0 without `__CUDA_ARCH__`, the cluster kernel
+  body never compiles cluster PTX either).
 
 `build-context/patch/empty.patch` is for a release that needs none; a release
 that needs another one gets a patch file named after it and a preset bump.
@@ -129,7 +146,7 @@ export STRATA_CMAKE_HIP_FLAGS="-mllvm -amdgpu-sched-strategy=max-ilp"
 
 ## Run
 
-[upstream Docker documentation](https://github.com/Niko1221/Strata/blob/v0.2.28/docs/DOCKER.md).
+[upstream Docker documentation](https://github.com/Niko1221/Strata/blob/v0.2.29/docs/DOCKER.md).
 
 `docker-compose.example.yaml` starts the Strata engine (Qwen3.8-Flash-Next);
 `docker-compose.q4lite.example.yaml` starts Qwen4-35B-A3B from the `q4_lite`

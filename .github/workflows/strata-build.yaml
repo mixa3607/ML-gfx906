@@ -8,7 +8,7 @@ on:
         required: false
         default: ""
       strata_tag:
-        description: "Strata tag to build (empty = the latest Strata release, resolved when the run starts). A tag such as v0.2.28; the image preset v0.2.28-rocm-10.1 is not a Strata ref."
+        description: "Strata tag to build (empty = the latest Strata release, resolved when the run starts). A tag such as v0.2.29; the image preset v0.2.29-rocm-10.1 is not a Strata ref."
         required: false
         default: ""
       force_build:
@@ -42,15 +42,17 @@ jobs:
       # Strata release and builds that tag, so a new upstream release is picked up
       # without a commit here. Since v0.2.17 upstream carries the two fixes gfx906
       # needed first (the stream-priority aliases and gfx906 in the Terminal's AMD
-      # architectures); the patch below adds what v0.2.28 still misses: the four
-      # peer-access names, and the gfx906 toolchain's force-include of the compat
+      # architectures); the patch below adds what v0.2.29 still misses: the four
+      # peer-access names, the gfx906 toolchain's force-include of the compat
       # cuda_runtime.h (nvcc injects it, clang HIP does not; without it the q4_lite
       # geometry's kv_fp8.hpp stops qsa.cu at "unknown type name '__forceinline__'",
-      # which broke every daily build since v0.2.25). A release that moves the tree
+      # which broke every daily build since v0.2.25), the integrated-flag and 2D-memset
+      # names v0.2.29's halo gate and deferred-GDN reset ask for, and the CUDA-only
+      # guard around v0.2.29's MTP pick cluster launch. A release that moves the tree
       # again needs a patch file here, re-checked with STRATA_FORCE_BUILD=1, and a
       # preset bump.
       STRATA_BRANCH: "${{ inputs.strata_tag }}"
-      STRATA_PATCH: "v0.2.28.patch"
+      STRATA_PATCH: "v0.2.29.patch"
       # Empty: the gfx906 build was built and checked without the scheduling
       # flag; set it to "-mllvm -amdgpu-sched-strategy=max-ilp" to A/B it.
       STRATA_CMAKE_HIP_FLAGS: ""

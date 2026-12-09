@@ -3,9 +3,9 @@
 ARG ROCM_IMAGE="docker.io/mixa3607/rocm-gfx906:10.1-complete"
 ARG ROCM_ARCH="gfx906"
 ARG STRATA_REPO="https://github.com/Niko1221/Strata.git"
-ARG STRATA_BRANCH="v0.2.28"
+ARG STRATA_BRANCH="v0.2.29"
 ARG STRATA_COMMIT=""
-ARG STRATA_PATCH="v0.2.28.patch"
+ARG STRATA_PATCH="v0.2.29.patch"
 ARG CMAKE_HIP_FLAGS=""
 ARG CCACHE_MAXSIZE="2G"
 # Which picture reader(s) the component carries: cpu = strata-vision (the CPU
