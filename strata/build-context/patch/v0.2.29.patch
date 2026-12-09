@@ -55,6 +55,68 @@ index ee9b22599..2b7fd066b 100644
  // Mapped host memory is how the GPU and the CPU talk inside a running graph (the doorbells, the CPU experts'
  // results, the verify flags): a kernel spins on a word the CPU writes, and the CPU on a word the kernel writes.
  // On AMD that needs FINE-GRAINED (coherent) memory - coarse-grained host memory may sit in the GPU's L2 for the
+diff --git a/engine/src/core/session.cpp b/engine/src/core/session.cpp
+index a8806b21f..39d7fde05 100644
+--- a/engine/src/core/session.cpp
++++ b/engine/src/core/session.cpp
+@@ -154,7 +154,7 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
+ }
+ 
+ bool SessionState::init_gdn_deferred(const ModelGeometry& g, int device, std::string& error) {
+-#if defined(STRATA_GPU_METAL) || defined(STRATA_USE_HIP)
++#if defined(STRATA_GPU_METAL) || defined(STRATA_USE_HIP) || defined(STRATA_HIP_GFX906)
+     (void) g; (void) device; error = "deferred GDN is CUDA-only"; return false;
+ #else
+     if (gdn_defer) {
+@@ -197,7 +197,7 @@ bool SessionState::init_gdn_deferred(const ModelGeometry& g, int device, std::st
+ }
+ 
+ void SessionState::flush_gdn_deferred_layer(int64_t ordinal, void* stream) const {
+-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+     if (!gdn_defer) return;
+     if (ordinal < gdn_ord0 || ordinal >= gdn_ord0 + gdn_defer_layers) {
+         std::fprintf(stderr, "deferred GDN: layer ordinal outside session\n"); std::abort();
+diff --git a/engine/src/core/verify.cpp b/engine/src/core/verify.cpp
+index 71965015b..807991681 100644
+--- a/engine/src/core/verify.cpp
++++ b/engine/src/core/verify.cpp
+@@ -2462,7 +2462,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+                         gg.keep[gg.n] = keep_rows ? one_ : nullptr;   // STRATA_BATCH_SELF_COMMIT: the window keeps its one-row groups itself
+                         ++gg.n;
+                     }
+-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+                     bool deferred = batch_gdn_deferred_on() && keep_rows;
+                     for (int t = tb; deferred && t < te;) {
+                         const int first = t;
+@@ -2651,7 +2651,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+                 };
+                 auto idx_append = [&](cudaStream_t ns) {
+                     if (tree_rec_) return;
+-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+                     if (batch_rec_ && !g_no_batch_kv && te - tb <= QsaIndexerAppendGroups::kMax) {
+                         QsaIndexerAppendGroups groups{};
+                         bool ok = true;
+@@ -2953,7 +2953,7 @@ bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
+                 if (!sidem) idx_snap(cs);
+                 // Batch slot runs with distinct Q8 pools share one append launch; unsupported layouts keep the old path.
+                 bool appended_q8_groups = false;
+-#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP)
++#if !defined(STRATA_GPU_METAL) && !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+                 if (batch_rec_ && !g_no_batch_kv && te - tb <= kKvAppendMaxGroups) {
+                     KvAppendQ8Groups groups{};
+                     bool ok = true;
+@@ -6018,7 +6018,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string&
+     std::fprintf(stderr, "strata verify: batch windows of up to %d sequences, run slot by slot in the Metal window\n", (int) slots.size());
+     return true;
+ #endif
+-#if !defined(STRATA_USE_HIP)
++#if !defined(STRATA_USE_HIP) && !defined(STRATA_HIP_GFX906)
+     if (batch_gdn_deferred_on()) {
+         for (size_t i = 0; i < slots.size(); ++i) {
+             for (size_t j = 0; j < i; ++j)
 diff --git a/engine/src/kernels/cuda/verify_kernels.cu b/engine/src/kernels/cuda/verify_kernels.cu
 index d2cc0a333..96ad2dc8b 100644
 --- a/engine/src/kernels/cuda/verify_kernels.cu

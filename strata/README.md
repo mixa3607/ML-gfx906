@@ -75,6 +75,20 @@ architectures the Terminal accepts, both of them fixes from the
   same; the HIP build keeps the plain `mtp_greedy_select_prob_kernel` launch
   (`STRATA_MTP_PICK_CLUSTER` is 0 without `__CUDA_ARCH__`, the cluster kernel
   body never compiles cluster PTX either).
+- The deferred-GDN and grouped-append fast paths stay off the HIP toolchain
+  (`engine/src/core/session.cpp`, `engine/src/core/verify.cpp`): `v0.2.29` keeps
+  `gdn_deferred_flush`, `gdn_step_norm_groups_deferred`, `kv_append_q8_groups`
+  and `native_qsa_indexer_append_groups` under `#if !defined(__HIPCC__)`, but
+  calls them on the `!STRATA_USE_HIP` lane — the wave32 HIP and Metal builds
+  define `STRATA_USE_HIP` and take the fallbacks, the gfx906 toolchain defines
+  neither, so the first v0.2.29 build linked `strata` against kernels that were
+  never built (four undefined symbols at the `[150/150]` link). Those kernels
+  are wave32-spelled (`__shfl_xor_sync(0xffffffffu, ...)` half-warp sums over
+  `blockDim (S, RG)`), so compiling them on wave64 is not the fix: the guards
+  now carry `!defined(STRATA_HIP_GFX906)` (a toolchain-wide compile definition)
+  and the gfx906 build takes the same fallbacks — no deferred GDN (the session
+  core answers "deferred GDN is CUDA-only"), the per-token/steps appends
+  instead of the grouped launches.
 
 `build-context/patch/empty.patch` is for a release that needs none; a release
 that needs another one gets a patch file named after it and a preset bump.

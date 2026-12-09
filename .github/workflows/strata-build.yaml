@@ -47,10 +47,13 @@ jobs:
       # cuda_runtime.h (nvcc injects it, clang HIP does not; without it the q4_lite
       # geometry's kv_fp8.hpp stops qsa.cu at "unknown type name '__forceinline__'",
       # which broke every daily build since v0.2.25), the integrated-flag and 2D-memset
-      # names v0.2.29's halo gate and deferred-GDN reset ask for, and the CUDA-only
-      # guard around v0.2.29's MTP pick cluster launch. A release that moves the tree
-      # again needs a patch file here, re-checked with STRATA_FORCE_BUILD=1, and a
-      # preset bump.
+      # names v0.2.29's halo gate and deferred-GDN reset ask for, the CUDA-only
+      # guard around v0.2.29's MTP pick cluster launch, and the STRATA_HIP_GFX906
+      # clauses that keep v0.2.29's deferred-GDN and grouped-append fast paths
+      # off the HIP toolchain (their kernels are wave32-spelled; the gfx906 build
+      # takes the same fallbacks the wave32 HIP build takes). A release that moves
+      # the tree again needs a patch file here, re-checked with
+      # STRATA_FORCE_BUILD=1, and a preset bump.
       STRATA_BRANCH: "${{ inputs.strata_tag }}"
       STRATA_PATCH: "v0.2.29.patch"
       # Empty: the gfx906 build was built and checked without the scheduling
