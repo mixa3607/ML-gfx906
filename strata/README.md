@@ -165,12 +165,19 @@ The engine is built, packaged and start-checked in the image (`strata --version`
 
 **Verification status.** The GGUF path has run on real gfx906 hardware (2× Radeon
 Pro VII, `UD-Q4_K_XL`; a bench on this test machine reported about 40-45 tok/s
-decode per stream up to 4 concurrent requests). The `.strata` path has **not** run
-on a card: it is built, and its reader is checked off-card (`strata-q4-lite
---info` on a real `Balanced.strata` reports the tier, `strata_v1.2`, geometry
-`q4_lite` and 894 trunk tensors, and its expert directory passes), but no
-`.strata` tier has been loaded on a GPU yet. Until that run is done, treat the
-`.strata` support as built, not measured.
+decode per stream up to 4 concurrent requests). The `.strata` path has now run on
+a card as well: 2× Radeon Pro VII (gfx906), one card, engine 0.1.77 with
+`Qwen4-35B-A3B-Balanced.strata` and the `PLE-Q4` table. It loads (12.5-18.1 s:
+trunk 2.28 GiB, 6,069 experts in VRAM 11.87 GiB and 4,171 pinned in host memory
+6.34 GiB, the PLE table locked in RAM) and decodes at 26.1-35.8 tok/s. Asked
+`1+1等于几?只回答数字。` through the model's own ChatML framing it answered
+`<think>...</think>2`, correct; repeated runs were token-identical. The GGUF
+sibling in the same component is the one measured at the higher figures above.
+
+Note when testing by hand: `strata-q4-lite --ids` takes raw ids and does **not**
+apply the chat template, so a bare question is continued rather than answered.
+Framing the prompt as `<|im_start|>user\n...<|im_end|>\n<|im_start|>assistant\n`
+is what makes the answers meaningful.
 
 The Hy4-Flash engine (`strata-hy4`) is no longer part of this image. Its gfx906
 kernel routing (the sdot4/fdot2 set, verified on 2× MI50 at the `v0.2.22` preset:
