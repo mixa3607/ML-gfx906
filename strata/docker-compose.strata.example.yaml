@@ -1,0 +1,110 @@
+# Qwen4-35B-A3B .strata stack for the gfx906 image: the Compact / Balanced /
+# Ultra tiers run on the `strata-q4-lite` program, the second program of the
+# q4_lite component (shapes/q4_lite/engine/<version>/strata-q4-lite). A component
+# without that program makes the Terminal refuse a tier with "needs a newer
+# engine", so the image must carry it (see README.md "Qwen4-35B-A3B engine").
+#
+#   export STRATA_IMAGE=<image with the q4_lite host>
+#   export RENDER_GID=$(getent group render | cut -d: -f3)
+#   export API_KEY=$(openssl rand -hex 24)
+#   mkdir -p models data
+#   docker compose -f docker-compose.strata.example.yaml up -d
+#
+# MODEL is the tier's own name (Compact / Balanced / Ultra); MODEL_PATH is the
+# folder that holds the tier's files, mounted read-only. With MODEL_PATH set and
+# a file absent the start stops with "is missing" instead of downloading:
+#   Qwen4-35B-A3B-Balanced.strata                     22.6 GB   the tier (required)
+#   Qwen4-35B-A3B-PLE-Q4.gguf                         11.5 GB   the PLE table (required)
+#   Qwen4-35B-A3B-MTP.strata                           0.4 GB   the draft layer (optional)
+#   Qwen4-35B-A3B-Vision.strata                        0.9 GB   pictures (optional)
+# The PLE table may be the Q8_0 one instead; a tier is NOT offered on a backend
+# whose package lacks strata-q4-lite, and `strata components engine` says which
+# program the installed component holds.
+#
+# A tier is bigger than the GGUF builds' VRAM tier: Balanced keeps 6,069 experts
+# on a 16 GB card and pins the rest (4,171, 6.3 GiB) in host memory, and the PLE
+# table is locked in RAM (10.7 GiB) — plan on about 20 GB of free RAM per slot.
+# The shipped MTP sidecar's file name on the source is
+# Qwen4-35B-A3B-MTP-ptq-e45bb9529f2e.strata; the Terminal looks for it locally as
+# Qwen4-35B-A3B-MTP.strata, so rename or symlink it in the model folder.
+
+services:
+  strata-qwen4-strata:
+    image: ${STRATA_IMAGE:?set STRATA_IMAGE}
+    container_name: strata-qwen4-strata
+    # Unless-stopped: comes back after a host reboot or a crash; `docker compose
+    # stop` (a deliberate stop) does not bring it back.
+    restart: unless-stopped
+
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - "${RENDER_GID:?set RENDER_GID}"
+    ipc: host
+    shm_size: 4gb
+    security_opt:
+      - seccomp:unconfined
+    cap_add:
+      - SYS_PTRACE
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    stop_grace_period: 120s
+    # A bench or a long run must not fill the disk with `docker logs`.
+    logging:
+      driver: json-file
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+    volumes:
+      # The tier's files, read-only: nothing is written beside them.
+      - ${MODELS_DIR:-./models}:/models:ro
+      # Writable state: the saved preset, the engine log, packs, the API key.
+      - ./data:/data
+
+    environment:
+      AMDGPU_TARGETS: gfx906
+      # The gfx906 Vega 20 boards need this for the runtime to accept the card.
+      HSA_OVERRIDE_GFX_VERSION: "9.0.6"
+      # One card, and only one: strata-q4-lite parses --gpu with atoi, so a list
+      # like "0,1" is read as card 0 — it has no cross-card split. The second
+      # card stays free (its VRAM is not used by the model).
+      GPUS: "${GPUS:-0}"
+      FAMILY: qwen4-35b-a3b
+      # The tier to run; one of Compact, Balanced, Ultra.
+      MODEL: ${STRATA_TIER:-Balanced}
+      MODEL_PATH: /models
+      CONTEXT: ${CONTEXT:-32k}
+      # Pictures: the engine reports vision=1 (strata-q4-lite --features) and the
+      # Terminal's vision_ready() agrees, so a tier reads Vision.strata. cpu keeps
+      # the reader on the processor; on a 16 GB card there is no VRAM to spare.
+      VISION: "${VISION:-cpu}"
+      # The draft layer is a separate sidecar path (--mtp <MTP.strata> --spec 2);
+      # the launcher writes it from the run config once the model is set up.
+      DRAFTING: ${DRAFTING:-mtp}
+      PARALLEL: "1"
+      TUNE: "skip"
+      PORT: "8080"
+      API_KEY: ${API_KEY:?set API_KEY}
+
+    ports:
+      # The web page and the API. BIND_ADDR picks the interface the port is
+      # published on: 0.0.0.0 = any (a LAN browser reaches it directly), 127.0.0.1
+      # = this machine only (then use an SSH tunnel: -L 8080:127.0.0.1:8080).
+      # The server itself always listens on every address inside the container,
+      # and API_KEY is what keeps the endpoint closed: anyone who can reach the
+      # port must send it, so keep it long (openssl rand -hex 24).
+      - "${BIND_ADDR:-0.0.0.0}:${PORT:-8080}:8080"
+
+    healthcheck:
+      test: ["CMD", "/opt/strata/healthcheck.sh"]
+      interval: 30s
+      timeout: 8s
+      # A .strata tier loads in about 20 s, but a first setup plus a load can take
+      # minutes; keep the start window generous so a slow load is not "unhealthy".
+      start_period: 30m
+      retries: 3
