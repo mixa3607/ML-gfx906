@@ -1,9 +1,10 @@
 # Strata gfx906
 
 [Strata](https://github.com/Niko1221/Strata) inference image for AMD `gfx906`.
-Two engines and a picture reader are built from source into the image: the Strata
-engine (Qwen3.8-Flash-Next) and the Qwen4-35B-A3B engine (the `q4_lite` shape);
-model weights are downloaded separately.
+Two engines, a `.strata` host and a picture reader are built from source into the
+image: the Strata engine (Qwen3.8-Flash-Next), the Qwen4-35B-A3B engine (the
+`q4_lite` shape, GGUF), its `strata-q4-lite` host for the `.strata` packs, and the
+reader; model weights are downloaded separately.
 
 > **Community-maintained subproject.** This `strata/` subproject is **not
 > maintained by the repository owner ([mixa3607](https://github.com/mixa3607))**;
@@ -21,8 +22,9 @@ The recipe is the gfx906 source build of
 [`docs/AMD_HIP.md`](https://github.com/Niko1221/Strata/blob/v0.2.29/docs/AMD_HIP.md):
 `-DSTRATA_HIP_GFX906=ON` on `engine/`, a reader from `terminal/tools/vision`,
 both packaged with `tools/packaging/package_engine.py`. The engine is built
-twice: the default Flash-Next geometry and `-DSTRATA_GEOMETRY=q4_lite`
-(Qwen4-35B-A3B, see below).
+three times: the default Flash-Next geometry, `-DSTRATA_GEOMETRY=q4_lite`
+(Qwen4-35B-A3B GGUF, see below), and that shape's standalone `.strata` host from
+its own project (`engine/src/q4lite`, `-DQ4LITE_HIP=ON`, see below).
 
 `engine/` is configured with `-DSTRATA_BUILD_INKLING=OFF`: `STRATA_HIP_GFX906`
 forces `STRATA_ENABLE_CUDA` on (every `.cu` is compiled as HIP) and the
@@ -89,6 +91,24 @@ architectures the Terminal accepts, both of them fixes from the
   and the gfx906 build takes the same fallbacks — no deferred GDN (the session
   core answers "deferred GDN is CUDA-only"), the per-token/steps appends
   instead of the grouped launches.
+- `strata-q4-lite` builds on gfx906 (`engine/src/q4lite/CMakeLists.txt`, also
+  what lets the image carry the `.strata` host, see below). The project's HIP
+  lane hard-coded the wave32 side: it always used `include/strata/hip_compat`
+  (whose `__shfl_*` wrappers take HIP's own `width = 32` with no wave64 mapping
+  and whose `__ballot_sync` is the whole-wave `__ballot`) and always defined
+  `STRATA_WMMA_GFX11`. On `gfx906` it now takes
+  `include/strata/platform/hip_compat` — the logical-32-lane warp contract the
+  gfx906 engine build uses — and defines `STRATA_HIP_GFX906` instead of the
+  wave32 marker; both are gated on `Q4LITE_HIP_ARCH MATCHES "gfx906"`, so the
+  wave32 cards keep exactly the old build. Without the define the compile
+  stopped at `'__builtin_amdgcn_permlanex16' needs target feature gfx10-insts`
+  in `engine/src/kernels/cuda/s26_tsum.cuh` and `dflash2.cu`: both files already
+  guard the intrinsic with `!defined(STRATA_HIP_GFX906)` (with `__shfl_xor_sync`
+  on the gfx906 side), the q4lite project just never set the macro; the
+  `__builtin_amdgcn_wmma_*_w32` bodies of `q4_hc.cu`, `q4_gdn_wmma*.inc`,
+  `q4_gdn_halo.cuh` and `q4_moe_i8_dev.inc` stay behind their own
+  `__gfx11__`/`__gfx12__` guards, and the host declines those paths at run time
+  by `gcnArchName`.
 
 `build-context/patch/empty.patch` is for a release that needs none; a release
 that needs another one gets a patch file named after it and a preset bump.
@@ -114,19 +134,43 @@ a shape engine is installed). The geometry adds the Loop adapter
 force-include keeps compiling; `STRATA_Q4_OPT` stays off (its fused router kernel
 is CUDA-only).
 
-**GGUF-only.** Upstream's `q4_lite` package also carries `strata-q4-lite`, the
-standalone host of the owner's `.strata` packs (Compact / Balanced / Ultra). That
-program's `Q4LITE_HIP` lane is wave32 WMMA code (gfx11/gfx12) with no gfx906 path,
-so it is not built here: the Unsloth GGUF builds (`UD-Q4_K_XL`, `UD-IQ4_XS`,
-`UD-IQ3_XXS`, ...) run on the component's `strata` program, and a `.strata` pack
-says "needs a newer engine" — the Terminal's own words for a package without that
-program (`shape_engine.check_program`), not a broken install.
+Both programs of the component are built. Beside `strata` (the Unsloth GGUF
+builds: `UD-Q4_K_XL`, `UD-IQ4_XS`, `UD-IQ3_XXS`, ...) the package carries
+`strata-q4-lite`, the standalone host of the owner's `.strata` packs (Compact /
+Balanced / Ultra), from its own CMake project (`engine/src/q4lite`) and packaged
+by the same `package_engine.py --shape q4_lite` (it chmods the component's extra
+programs through `shape_engine.extra_programs`). One component, two programs: the
+Terminal picks the one its source needs (`qwen4_family.PROGRAM_BY_SOURCE_BACKEND`,
+`engine_component.program_path`).
+
+That program's `Q4LITE_HIP` lane is written for wave32 RDNA (its defaults key off
+`gcnArchName` `gfx11`/`gfx12`), so the patch makes the gfx906 arch take the
+platform compat layer instead of the wave32 one and define `STRATA_HIP_GFX906`
+instead of `STRATA_WMMA_GFX11`
+(`engine/src/q4lite/CMakeLists.txt`, gated on `Q4LITE_HIP_ARCH MATCHES "gfx906"`):
+the platform layer is the one that maps a CUDA warp onto a logical half of the
+64-lane wavefront (`__shfl_*` width 32, a 32-bit `__ballot_sync` of the caller's
+own half), and `STRATA_HIP_GFX906` is what the shared headers test to keep the
+wave32-only intrinsics out of this compile. Without the define the build stopped at
+`'__builtin_amdgcn_permlanex16' needs target feature gfx10-insts`
+(`engine/src/kernels/cuda/s26_tsum.cuh` and `dflash2.cu` both already carry the
+`STRATA_HIP_GFX906` clause; q4lite's own project simply never set the macro). The
+WMMA bodies are additionally guarded by `__gfx11__`/`__gfx12__` and never selected
+on this card at run time (the host checks `gcnArchName`), so the same sources build
+and the non-WMMA paths run. A wave32 card is unaffected: the new branch is gated on
+the arch name.
 
 The engine is built, packaged and start-checked in the image (`strata --version`,
-`strata --geometry`, library resolution). **Not yet verified on real gfx906
-hardware**: the first real-card run (2× MI50, a GGUF build, Chinese sanity and
-tok/s) is the open step; until it is done, treat this component as built, not
-measured.
+`strata --geometry`, `strata-q4-lite --version`, library resolution).
+
+**Verification status.** The GGUF path has run on real gfx906 hardware (2× Radeon
+Pro VII, `UD-Q4_K_XL`; a bench on this test machine reported about 40-45 tok/s
+decode per stream up to 4 concurrent requests). The `.strata` path has **not** run
+on a card: it is built, and its reader is checked off-card (`strata-q4-lite
+--info` on a real `Balanced.strata` reports the tier, `strata_v1.2`, geometry
+`q4_lite` and 894 trunk tensors, and its expert directory passes), but no
+`.strata` tier has been loaded on a GPU yet. Until that run is done, treat the
+`.strata` support as built, not measured.
 
 The Hy4-Flash engine (`strata-hy4`) is no longer part of this image. Its gfx906
 kernel routing (the sdot4/fdot2 set, verified on 2× MI50 at the `v0.2.22` preset:

@@ -155,3 +155,37 @@ index d2cc0a333..96ad2dc8b 100644
      mtp_greedy_select_prob_kernel<<<kMtpPickBlocks, kMtpPickThreads, 0, s>>>(
          logits, n_vocab, dvocab, R_src, R_stride, row_dev, R_dst, out_ids, out_probs,
          tok_dst, m_out, j, m_prob, (MtpPickScratch*) scratch);
+diff --git a/engine/src/q4lite/CMakeLists.txt b/engine/src/q4lite/CMakeLists.txt
+index 99c2cb7..67442ad 100644
+--- a/engine/src/q4lite/CMakeLists.txt
++++ b/engine/src/q4lite/CMakeLists.txt
+@@ -98,12 +98,27 @@ if(Q4LITE_HIP)
+   set(CMAKE_HIP_STANDARD 17)
+   enable_language(HIP)
+   find_package(hip CONFIG REQUIRED)
+-  set(_hc "${engine_root}/include/strata/hip_compat")
++  # gfx906 is wave64 and has no WMMA: it builds through the platform compat layer
++  # (the logical-32-lane warp mapping and the wave64-correct __ballot_sync), and
++  # STRATA_HIP_GFX906 keeps the wave32-only intrinsics (permlanex16 / DPP row_xmask
++  # in s26_tsum.cuh, and the gfx11/gfx12 WMMA bodies) off this compile.
++  if(Q4LITE_HIP_ARCH MATCHES "gfx906")
++    set(_hc "${engine_root}/include/strata/platform/hip_compat")
++  else()
++    set(_hc "${engine_root}/include/strata/hip_compat")
++  endif()
+   file(GLOB _q4_cu_files CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cu" "${_ling}/*.cu")
+   set_source_files_properties(${_q4_cu_files} ${engine_root}/src/kernels/cuda/mla_latent_attn.cu ${engine_root}/src/kernels/cuda/dflash2.cu PROPERTIES LANGUAGE HIP)
+   add_library(q4lite_hip_rt INTERFACE)
+   target_include_directories(q4lite_hip_rt BEFORE INTERFACE "${_hc}" "${engine_root}/include")
+-  target_compile_definitions(q4lite_hip_rt INTERFACE STRATA_USE_HIP=1 STRATA_WMMA_GFX11=1)
++  if(Q4LITE_HIP_ARCH MATCHES "gfx906")
++    # no STRATA_WMMA_GFX11: that is the wave32 marker, and the gfx906 build must not
++    # compile the wave32 WMMA bodies (they are guarded by __gfx11__/__gfx12__ anyway,
++    # but the marker is what the shared headers read).
++    target_compile_definitions(q4lite_hip_rt INTERFACE STRATA_USE_HIP=1 STRATA_HIP_GFX906=1)
++  else()
++    target_compile_definitions(q4lite_hip_rt INTERFACE STRATA_USE_HIP=1 STRATA_WMMA_GFX11=1)
++  endif()
+   file(TO_CMAKE_PATH "${_hc}/cuda_runtime.h" _hc_force)
+   file(TO_CMAKE_PATH "${_hc}/cuda_fp16.h" _hc_force_fp16)
+   target_compile_options(q4lite_hip_rt INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-include>" "$<$<COMPILE_LANGUAGE:CXX>:${_hc_force}>"

@@ -21,9 +21,10 @@
 # minutes; the draft runtime is built from the public Qwen repo, so the first
 # start needs network access to Hugging Face).
 #
-# This image's q4_lite component is GGUF-only: the standalone strata-q4-lite
-# host of the .strata packs (Compact / Balanced / Ultra) is wave32 WMMA code
-# with no gfx906 path, so those packs say "needs a newer engine" here.
+# The q4_lite component carries both programs: `strata` runs the Unsloth GGUF
+# builds (what this file starts) and `strata-q4-lite` runs the owner's .strata
+# packs (Compact / Balanced / Ultra) on the same gfx906 build. A .strata tier is
+# started by naming it as the model instead of a GGUF (see strata/README.md).
 
 services:
   strata-q4lite:
