@@ -165,7 +165,10 @@ The engine is built, packaged and start-checked in the image (`strata --version`
 
 **Verification status.** The GGUF path has run on real gfx906 hardware (2× Radeon
 Pro VII, `UD-Q4_K_XL`; a bench on this test machine reported about 40-45 tok/s
-decode per stream up to 4 concurrent requests). The `.strata` path has now run on
+decode per stream up to 4 concurrent requests). **That is the path this image is
+maintained for**: the Unsloth GGUF builds of Qwen4-35B-A3B and Qwen3.8-Flash-Next
+are what the stacks on the test machine serve, and a GGUF change is what a
+regression here would break first. The `.strata` path has now run on
 a card as well: 2× Radeon Pro VII (gfx906), one card, engine 0.1.77 with
 `Qwen4-35B-A3B-Balanced.strata` and the `PLE-Q4` table. It loads (12.5-18.1 s:
 trunk 2.28 GiB, 6,069 experts in VRAM 11.87 GiB and 4,171 pinned in host memory
@@ -178,6 +181,41 @@ Note when testing by hand: `strata-q4-lite --ids` takes raw ids and does **not**
 apply the chat template, so a bare question is continued rather than answered.
 Framing the prompt as `<|im_start|>user\n...<|im_end|>\n<|im_start|>assistant\n`
 is what makes the answers meaningful.
+
+**One card only, for a `.strata` tier.** `strata-q4-lite` parses `--gpu` with
+`atoi`, so `GPUS=0,1` is read as card 0, and it has no cross-card path (no device
+list, no peer code): measured with `GPUS="0,1"` on the pair, card 0 stayed at
+10 MiB and only card 1 loaded. This is not a property of the `.strata` container
+— the format has no notion of cards — but of the program that reads Qwen4's
+tiers. The other readers differ: `strata-hy4` takes `--gpus`/`--layer-split`,
+`strata-ling32` and `strata-q4-lite` do not, and the main `strata` engine (the
+GGUF path) splits layers with `--layer-split auto` — which is what the
+GGUF/Flash-Next stacks on this machine use. A second card therefore sits idle
+for a Qwen4 tier; size the tier for one card.
+
+Context and its cost, measured on one card (the mixers' state grows with the
+window and the expert cache gives way):
+
+| Context | mixers state | experts in VRAM | pinned in host RAM |
+| --- | ---: | ---: | ---: |
+| 32K | 553 MiB | 5,968 (11.70 GiB) | 4,272 (6.50 GiB) |
+| 256K | 3,202 MiB | 4,286 (8.77 GiB) | 5,954 (9.43 GiB) |
+| 512K | 6,228 MiB | 1,951 (4.28 GiB) | 8,289 (13.92 GiB) |
+
+512K is the largest a `.strata` tier takes (`qwen4_fit.MAX_CONTEXT_STRATA`) and
+setup warns it is above the model's 256K training, adding rope scaling. Pictures
+and the draft layer both work on one card at 512K: a picture encoded in 1.09 s
+and was described correctly, and the MTP sidecar loads (203.4 MiB weights,
+254 MiB experts) with `--spec 2`.
+
+Two Terminal display bugs were seen while checking, neither a start failure:
+the Engine panel prints "MTP drafts up to NaN tokens" because it computes
+`(eng.mtp_max || eng.spec) - 1` and this engine's INFO line carries `spec=mtp`
+(a word) and no `mtp_max`; and "Experts in VRAM" is empty because that line
+needs `expert_slots`, which only the qwen35-style engines print — this one
+prints `vram_ranks=`/`host_ranks=` instead (48/207 at 512K, exported by
+`/metrics`). Both are in the upstream Terminal and are reported, not patched.
+
 
 The Hy4-Flash engine (`strata-hy4`) is no longer part of this image. Its gfx906
 kernel routing (the sdot4/fdot2 set, verified on 2× MI50 at the `v0.2.22` preset:
