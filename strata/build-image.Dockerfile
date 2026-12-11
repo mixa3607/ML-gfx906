@@ -3,9 +3,9 @@
 ARG ROCM_IMAGE="docker.io/mixa3607/rocm-gfx906:10.1-complete"
 ARG ROCM_ARCH="gfx906"
 ARG STRATA_REPO="https://github.com/Niko1221/Strata.git"
-ARG STRATA_BRANCH="v0.2.22"
+ARG STRATA_BRANCH="v0.2.29"
 ARG STRATA_COMMIT=""
-ARG STRATA_PATCH="v0.2.22.patch"
+ARG STRATA_PATCH="v0.2.29.patch"
 ARG CMAKE_HIP_FLAGS=""
 ARG CCACHE_MAXSIZE="2G"
 # Which picture reader(s) the component carries: cpu = strata-vision (the CPU
@@ -15,12 +15,13 @@ ARG CCACHE_MAXSIZE="2G"
 # keeps the ~1-1.4 GB of VRAM for the experts and stays off the GPU reader that
 # upstream checks on no gfx906 card (docs/AMD_HIP.md).
 ARG STRATA_PICTURE_READER="cpu"
-# 1: the image also carries strata-hy4 (the Hy4-Flash engine) as its own component
-# under components/shapes/hy4/engine/, beside the Strata engine's components/engine/
-# (the layout upstream's release images use).  0: strata only.  hy4's GPU sources
-# are HIP already, so gfx906 needs the one CMake line the patch carries and no
-# compat layer; the engine is compiled and packaged, not run on a card here.
-ARG STRATA_BUILD_HY4="1"
+# The image carries two engines: strata (the Flash-Next geometry, Qwen3.8-Flash-Next)
+# under components/engine/, and the same source built at -DSTRATA_GEOMETRY=q4_lite
+# (Qwen4-35B-A3B, the Unsloth GGUF builds) as the shape component strata-q4-lite
+# under components/shapes/q4_lite/engine/ — the layout upstream's release images
+# use (terminal/strata_control/shape_engine.py). The Hy4-Flash engine is no longer
+# built here; its gfx906 kernel routing lives in the shjszwh/mi50-Strata fork
+# (upstream PR #7121) for whoever needs it.
 
 ############# Base image #############
 FROM ${ROCM_IMAGE} AS rocm_base
@@ -62,7 +63,6 @@ ARG ROCM_ARCH
 ARG CMAKE_HIP_FLAGS
 ARG CCACHE_MAXSIZE
 ARG STRATA_PICTURE_READER
-ARG STRATA_BUILD_HY4
 
 RUN apt-get update && \
     apt-get install -y --no-install-recommends build-essential cmake ninja-build ccache && \
@@ -101,23 +101,13 @@ CMAKE_HIP_ARGS=(
 # lane reacts to that flag with enable_language(CUDA), which stops configure at
 # "Failed to find nvcc" (src/inkling2/CMakeLists.txt:197, new since v0.2.16).  It is
 # not part of the package, and upstream's own Dockerfile.src has the same switch.
-# strata-hy4 is a second component, not a second image; its GPU sources are HIP, so
-# the patch only keeps them from being handed to nvcc (engine/CMakeLists.txt:968).
-case "$STRATA_BUILD_HY4" in
-0|1) ;;
-*)
-  echo "STRATA_BUILD_HY4 must be 1 or 0 (got '$STRATA_BUILD_HY4')" >&2
-  exit 1
-  ;;
-esac
-hy4=OFF
-[ "$STRATA_BUILD_HY4" = "1" ] && hy4=ON
+# strata-hy4 is off: the image no longer carries the Hy4-Flash engine.
 cmake -S engine -B build -G Ninja \
   "${CMAKE_HIP_ARGS[@]}" \
   -DSTRATA_HIP_GFX906=ON \
   -DSTRATA_ENABLE_HIP=OFF \
   -DSTRATA_BUILD_INKLING=OFF \
-  -DSTRATA_BUILD_HY4="$hy4" \
+  -DSTRATA_BUILD_HY4=OFF \
   -DSTRATA_BUILD_TESTS=OFF
 
 # tools/packaging/engine_targets.sh answers "strata strata_kq" even where ninja
@@ -126,17 +116,54 @@ targets="strata"
 if grep -qE '^build [^:]*libstrata_kq\.so' build/build.ninja 2>/dev/null; then
   targets="strata strata_kq"
 fi
-# The Hy4-Flash engine: its own program and its own component (strata-hy4), built
-# only when this configure asked for it.
-if [ "$hy4" = "ON" ]; then
-  grep -qE '^build [^:]*strata-hy4: ' build/build.ninja 2>/dev/null || {
-    echo "STRATA_BUILD_HY4=1 but the build graph has no strata-hy4 target" >&2
-    exit 1
-  }
-  targets="$targets strata-hy4"
-fi
 echo "engine targets: $targets"
 cmake --build build --target $targets --parallel "$(nproc)"
+
+# The Qwen4-35B-A3B engine: the same gfx906 source build at the q4_lite geometry
+# (-DSTRATA_GEOMETRY=q4_lite, cmake/strata_geometry.cmake), in its own build tree.
+# It is the Strata engine program compiled for the q4_lite shape (the Unsloth GGUF
+# builds of Qwen4-35B-A3B). The geometry adds STRATA_WITH_LOOP (loop_adapter.cu,
+# its cuda names all mapped by the compat layer) and the fp8 KV code (kv_fp8.hpp)
+# the patch's force-include keeps compiling; STRATA_Q4_OPT stays off (the CUDA
+# lane only).
+#
+# The standalone strata-q4-lite host of the .strata packs (Compact / Balanced /
+# Ultra) is built further down, in its own CMake project (engine/src/q4lite), and
+# packaged into this same component: a .strata tier runs on that program, and a
+# package without it makes the Terminal say "needs a newer engine"
+# (shape_engine.check_program).
+cmake -S engine -B build-q4lite -G Ninja \
+  "${CMAKE_HIP_ARGS[@]}" \
+  -DSTRATA_HIP_GFX906=ON \
+  -DSTRATA_ENABLE_HIP=OFF \
+  -DSTRATA_BUILD_INKLING=OFF \
+  -DSTRATA_BUILD_HY4=OFF \
+  -DSTRATA_GEOMETRY=q4_lite \
+  -DSTRATA_BUILD_TESTS=OFF
+targets_q4lite="strata"
+if grep -qE '^build [^:]*libstrata_kq\.so' build-q4lite/build.ninja 2>/dev/null; then
+  targets_q4lite="strata strata_kq"
+fi
+echo "q4_lite engine targets: $targets_q4lite"
+cmake --build build-q4lite --target $targets_q4lite --parallel "$(nproc)"
+
+# strata-q4-lite: the standalone host of the owner's .strata packs (Compact /
+# Balanced / Ultra), a CMake project of its own (engine/src/q4lite) that compiles
+# Ling's S_K kernels and the Flash-Next kernels at the q4_lite geometry into its
+# own target. Its Q4LITE_HIP lane is written for wave32 RDNA, which is why the
+# v0.2.29 preset patch makes the gfx906 arch take the platform compat layer
+# (logical-32-lane warps) and STRATA_HIP_GFX906 instead of STRATA_WMMA_GFX11; the
+# wave32-only intrinsics stay behind their own __gfx11__/__gfx12__ guards and the
+# WMMA bodies are never selected on this card at run time (the host checks
+# gcnArchName). A wave32 card is unaffected: the branch is gated on the arch name.
+cmake -S engine/src/q4lite -B build-q4lite-host -G Ninja \
+  "${CMAKE_HIP_ARGS[@]}" \
+  -DQ4LITE_HIP=ON \
+  -DQ4LITE_HIP_ARCH="$ROCM_ARCH" \
+  -DQ4LITE_VENDORED_ZSTD=ON \
+  -DCMAKE_CXX_FLAGS="-DSTRATA_GGUF_MAIN_DISABLED=1"
+cmake --build build-q4lite-host --target strata-q4-lite --parallel "$(nproc)"
+[ -x build-q4lite-host/strata-q4-lite ] || { echo "strata-q4-lite was not built"; exit 1; }
 
 # The picture readers: terminal/tools/vision, its own tower as plain C++17 on the
 # CPU and on hipBLAS for the card. The CPU program is named strata-vision and is
@@ -211,32 +238,50 @@ python3 tools/packaging/package_engine.py \
   --allow-lib librocblas.so.5 \
   --allow-lib libamdhip64.so.7
 
-# The Hy4-Flash engine as its own component under components/shapes/hy4/engine/
-# (strata_control/shape_engine.py: a shape engine's place is <components>/shapes/
-# <shape>/engine/<package>/, beside the Strata engine's components/engine/ and
-# never inside it; --shape hy4 names the program strata-hy4, skips the picture
-# reader and the hipBLASLt checks, and writes "shape": "hy4" into the manifest).
-# It carries the same ROCm libraries as the engine, so no tuning table and no
-# reader go with it.
-mkdir -p /out/components/shapes
-if [ "$hy4" = "ON" ]; then
-  [ -x build/strata-hy4 ] || { echo "STRATA_BUILD_HY4=1 but build/strata-hy4 is missing" >&2; exit 1; }
-  mkdir -p /stage-hy4 /out/components/shapes/hy4/engine
-  cp build/strata-hy4 /stage-hy4/
-  cat > /stage-hy4/BUILD.json <<JSON
-{"version": "${version:-dev}", "source": "docker build", "archs": "$ROCM_ARCH", "shape": "hy4"}
-JSON
-  cat /stage-hy4/BUILD.json
-  python3 tools/packaging/package_engine.py \
-    --src /stage-hy4 --backend hip --arch "$ROCM_ARCH" --shape hy4 \
-    --version "${version:-dev}" --variant "${ROCM_ARCH}-hy4" \
-    --out /out/components/shapes/hy4/engine \
-    --build-id "$(cat SOURCE_COMMIT 2>/dev/null || echo unknown)" \
-    --allow-lib libhipblas.so.3 \
-    --allow-lib libhipblaslt.so.1 \
-    --allow-lib librocblas.so.5 \
-    --allow-lib libamdhip64.so.7
+# The Qwen4-35B-A3B engine as its own component under components/shapes/q4_lite/engine/
+# (strata_control/shape_engine.py: component strata-q4-lite, beside the Strata
+# engine's components/engine/ and never inside it; package_engine.py --shape
+# q4_lite writes "shape": "q4_lite" into the manifest and keeps strata as the
+# entrypoint). Unlike the custom hy4 runner, q4_lite is a compile of the Strata
+# engine: the package goes through the same hipBLASLt tuning check (q4_lite is not
+# a CUSTOM_SHAPE) and carries the same picture reader; the engine must name its
+# geometry (strata --geometry = q4_lite, checked in the final stage).
+mkdir -p /stage-q4lite /out/components/shapes/q4_lite/engine
+cp build-q4lite/strata /stage-q4lite/
+[ -f build-q4lite/libstrata_kq.so ] && cp build-q4lite/libstrata_kq.so /stage-q4lite/ || true
+# The second program of this component: the standalone host the .strata tiers run
+# on (qwen4_family.STRATA_PROGRAM; the Terminal resolves it with
+# engine_component.program_path and starts it after check_program asks it for
+# --version). Its own name, so the GGUF builds keep using `strata`.
+cp build-q4lite-host/strata-q4-lite /stage-q4lite/
+# The same reader binaries the main component carries (the reader is
+# geometry-independent); their presence was already enforced above.
+if [ "$STRATA_PICTURE_READER" != "gpu" ]; then
+  cp build-vision-cpu/bin/strata-vision /stage-q4lite/
 fi
+if [ "$STRATA_PICTURE_READER" != "cpu" ]; then
+  cp build-vision/bin/strata-vision-hip /stage-q4lite/
+fi
+cat > /stage-q4lite/BUILD.json <<JSON
+{"version": "${version:-dev}", "source": "docker build", "archs": "$ROCM_ARCH", "portable": true, "vision": "$STRATA_PICTURE_READER"$vision_archs, "shape": "q4_lite"}
+JSON
+cat /stage-q4lite/BUILD.json
+python3 tools/packaging/stage_tuning.py --stage /stage-q4lite --archs "$ROCM_ARCH" --rocm "$ROCM_PATH"
+# --tree is what upstream's shape packages pass (tools/packaging/build_hip_linux.sh:
+# `--tree $shape_pkg`). Without it package_engine.py's select() only takes its
+# `wanted()` whitelist at the top level, which does not name a shape's extra
+# program, so strata-q4-lite was dropped from the manifest and the component
+# claimed to have it while check_program could not find it.
+python3 tools/packaging/package_engine.py \
+  --src /stage-q4lite --backend hip --arch "$ROCM_ARCH" --shape q4_lite \
+  --version "${version:-dev}" --variant "${ROCM_ARCH}-q4-lite" \
+  --out /out/components/shapes/q4_lite/engine \
+  --build-id "$(cat SOURCE_COMMIT 2>/dev/null || echo unknown)" \
+  --tree --notes "AMD $ROCM_ARCH build: engine at q4_lite (GGUF) and strata-q4-lite (.strata tiers)" \
+  --allow-lib libhipblas.so.3 \
+  --allow-lib libhipblaslt.so.1 \
+  --allow-lib librocblas.so.5 \
+  --allow-lib libamdhip64.so.7
 EOF_DOCKERFILE
 
 ############# Copy and install all #############
@@ -265,25 +310,35 @@ RUN set -eux; \
     bin/strata --version
 
 # The component manifest hashes, every library of the programs resolves against
-# the package or the base image's ROCm, and the programs start: the engine's
-# picture reader (the one this image was built with), and strata-hy4 where the
-# package is the Hy4-Flash shape component (components/shapes/hy4/engine/),
-# which carries no reader by design.
+# the package or the base image's ROCm, and the programs start: the engine
+# (strata --version, no card needed), the picture reader this image was built
+# with, and a shape component's engine names its geometry (strata --geometry =
+# the shape's folder name, the same check strata_control/shape_engine.py
+# check_geometry runs when a shape engine is installed).
 RUN set -e; \
     for d in /opt/strata/components/engine/*/ /opt/strata/components/shapes/*/engine/*/; do \
       [ -d "$d" ] || continue; \
       echo "== $d"; \
       PYTHONPATH=/opt/strata/terminal /opt/strata/terminal/python/bin/python3 -c 'import sys; from pathlib import Path; from strata_control import engine_component as ec; ec.verify(ec.read_manifest_any(Path(sys.argv[1])), full=True)' "$d"; \
-      readers=0; hy4=0; \
-      for f in "$d"strata "$d"strata-hy4 "$d"strata-vision "$d"strata-vision-hip; do \
+      readers=0; \
+      for f in "$d"strata "$d"strata-q4-lite "$d"strata-vision "$d"strata-vision-hip; do \
         [ -f "$f" ] || continue; \
         miss=$(LD_LIBRARY_PATH="$d:/opt/rocm/lib" ldd "$f" 2>/dev/null | grep 'not found' | grep -v -E 'libcuda\.so|libnvidia|libhsa-runtime64|libdrm_amdgpu' || true); \
         if [ -n "$miss" ]; then echo "MISSING LIBS in $f"; echo "$miss"; exit 1; fi; \
-        case "${f##*/}" in strata-vision|strata-vision-hip) readers=$((readers + 1)); "$f" --version;; strata-hy4) hy4=1; "$f" --version;; esac; \
+        case "${f##*/}" in strata-vision|strata-vision-hip) readers=$((readers + 1)); "$f" --version;; *) LD_LIBRARY_PATH="$d:/opt/rocm/lib" "$f" --version;; esac; \
       done; \
-      if [ "$hy4" = "1" ]; then echo "libraries of $d resolve inside this image, and strata-hy4 starts"; continue; fi; \
+      case "$d" in */shapes/*/engine/*) \
+        shape=$(printf '%s' "$d" | sed 's|.*/shapes/\([^/]*\)/engine/.*|\1|'); \
+        said=$(LD_LIBRARY_PATH="$d:/opt/rocm/lib" "$d"strata --geometry 2>/dev/null | head -1); \
+        if [ "$said" != "$shape" ]; then echo "the engine in $d says --geometry '$said', not '$shape'"; exit 1; fi;; \
+      esac; \
+      case "$d" in */shapes/q4_lite/*) \
+        if [ ! -f "$d"strata-q4-lite ]; then echo "the q4_lite component has no strata-q4-lite: the .strata tiers would say 'needs a newer engine'"; exit 1; fi; \
+        q4=$(LD_LIBRARY_PATH="$d:/opt/rocm/lib" "$d"strata-q4-lite --version 2>/dev/null | head -1 | cut -d' ' -f1); \
+        if [ "$q4" != "strata-q4-lite" ]; then echo "'$d'strata-q4-lite does not name itself ('$q4'): check_program would refuse the component"; exit 1; fi;; \
+      esac; \
       if [ "$readers" -lt 1 ]; then echo "no picture reader in $d: this image was built without one"; exit 1; fi; \
-      echo "libraries of $d resolve inside this image, and its picture reader starts"; \
+      echo "libraries of $d resolve inside this image, and its programs start"; \
     done
 
 WORKDIR /opt/strata
