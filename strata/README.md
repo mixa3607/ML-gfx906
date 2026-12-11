@@ -110,6 +110,45 @@ architectures the Terminal accepts, both of them fixes from the
   `__gfx11__`/`__gfx12__` guards, and the host declines those paths at run time
   by `gcnArchName`.
 
+Three further hunks are **runtime** fixes rather than build fixes. They live in
+the same `v0.2.29.patch` because the Dockerfile applies exactly one patch file
+(`COPY patch/${STRATA_PATCH}`), so a second gfx906 patch would need the build
+recipe changed; all three are upstream bugs that a container hits on a
+multi-card AMD host rather than gfx906 kernel work, so they are candidates for
+an upstream PR once the public build has settled:
+
+- **The GPU count is written as one card.** `install_qwen4` and
+  `install_qwen4_gguf` (`terminal/setup.py`) receive `multi` - the cards the
+  setup was given, `[0, 1]` for `--gpus 0,1` - and never read it: the only card
+  written is `gpu["index"]`, a scalar. Every other install path
+  (`install_hy4_flash`, `install_inkling2`) resolves the selection through
+  `_multi_gpu_cards(multi, ...)` and writes a list. The patch does the same in
+  both Qwen4-35B-A3B installers (`cfg["gpu"] = [int(c["index"]) for c in
+  multi_cards]`, `gpu_order` `as_given`), which is what `runner.apply_cards`
+  writes for the same launch, so setup and the launcher agree on the shape.
+- **The entrypoint deletes the run settings on every start.** With `GPUS="0,1"`
+  and a config whose `gpu` is the scalar above, `tools/docker/entrypoint.sh`
+  compares the two as text - `"0" != "0,1"` - prints `The saved run settings use
+  graphics card '0', GPU/GPUS asks for '0,1': making them again`, and `rm`s the
+  file, so setup runs again on every container start. Nothing added to the
+  installed config survives a restart (a `sampling` block, a hand-edited
+  option), and the log fills with `Preparing ...` lines. The patch compares the
+  **card sets** instead of the strings, and treats a config whose `gpu_roles`
+  name the requested cards as matching. With the first hunk in place the
+  mismatch no longer occurs on a fresh install; this one keeps an existing
+  volume usable.
+- **`--set <sampling option>` puts a server setting on the engine's command
+  line.** `--set repeat_penalty=1.08 presence_penalty=0.2` is the natural way to
+  ask for default penalties (`STRATA_SET` in a Docker stack), but
+  `take_server_options` only knew `--idle-unload`, so the flags were written into
+  `cfg["args"]` and the engine answered `unknown argument: --repeat-penalty` and
+  exited 1 - the container then ends with `[X] strata launch stopped with code
+  6`. The patch adds `take_sampling_options`, which takes those options out of
+  the engine changes and writes them into the run config's `sampling` block
+  (where `serve/server.py` reads them), refuses a non-number in plain words, and
+  drops the same flags from an earlier launch's `args`/`user_args` so a volume
+  that already carries them starts clean.
+
 `build-context/patch/empty.patch` is for a release that needs none; a release
 that needs another one gets a patch file named after it and a preset bump.
 

@@ -189,3 +189,178 @@ index 99c2cb7..67442ad 100644
    file(TO_CMAKE_PATH "${_hc}/cuda_runtime.h" _hc_force)
    file(TO_CMAKE_PATH "${_hc}/cuda_fp16.h" _hc_force_fp16)
    target_compile_options(q4lite_hip_rt INTERFACE "$<$<COMPILE_LANGUAGE:CXX>:-include>" "$<$<COMPILE_LANGUAGE:CXX>:${_hc_force}>"
+diff --git a/terminal/setup.py b/terminal/setup.py
+index 356e1d2a2..bed1a25ba 100644
+--- a/terminal/setup.py
++++ b/terminal/setup.py
+@@ -12334,7 +12334,8 @@ def qwen4_gguf_metal_mtp(a, prep: Path, folder: Path, own: bool, trunk, extra_di
+     return rt if gguf.is_file() else None
+ 
+ 
+-def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *, model, ctx, tag, folder, own, backend, vram_gib, ram_gib, unified, vision, mtp_mode, effort, loop_on, ple_asked, kv=None):
++def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *, model, ctx, tag, folder, own, backend, vram_gib, ram_gib, unified, vision, mtp_mode, effort, loop_on, ple_asked, kv=None,
++                       multi_cards=None):
+     """Steps 2-7 for a GGUF build of Qwen4-35B-A3B (`model`: UD-Q4_K_XL, UD-IQ4_XS or UD-IQ3_XXS, Unsloth's quants, community-supported), run by the same engine of the shape q4_lite: the two shards (shard 2 holds
+     the PLE table, the same file for every quant: no separate PLE download), the picture reader and the MTP drafter when wanted, the trunk view and the pack prepared at install, the engine arguments from
+     qwen4_family.gguf_engine_args (the same for every quant)."""
+@@ -12495,6 +12496,10 @@ def install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, *,
+         rcards = getattr(a, "_roles_cards", None) or [gpu]
+         cfg.update(GR.mirror(GR.parse_saved(a._roles) or a._roles, rcards))
+         cfg["gpus_asked"] = True
++    elif multi_cards and len(multi_cards) >= 2:
++        cfg["gpu"] = [int(c["index"]) for c in multi_cards]
++        cfg["gpu_order"] = "as_given"
++        cfg["gpus_asked"] = True
+     elif gpu.get("count", 1) > 1 or a.gpu is not None:
+         cfg["gpu"] = gpu["index"]
+         cfg["gpus_asked"] = True
+@@ -12888,9 +12893,10 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
+     tag = run_tag(a, family, fam, model)
+     folder = qwen4_folder(a)
+     own = bool(getattr(a, "gguf_dir", None))
++    multi_cards = _multi_gpu_cards(multi, gpu, hip, amd)     # the cards this setup was given (--gpus, the multi-card question), as card dicts
+     if qwen4_family.is_gguf_build(model):              # the fourth build: Unsloth's GGUF, prepared at install (its own steps 2-7 below)
+         return install_qwen4_gguf(a, family, fam, gpu, hip, amd, cuda_tk, port, adopted, model=model, ctx=ctx, tag=tag, folder=folder, own=own, backend=backend, vram_gib=vram_gib, ram_gib=ram_gib,
+-                                  unified=unified, vision=vision, mtp_mode=mtp_mode, effort=effort, loop_on=loop_on, ple_asked=ple_asked, kv=kv)
++                                  unified=unified, vision=vision, mtp_mode=mtp_mode, effort=effort, loop_on=loop_on, ple_asked=ple_asked, kv=kv, multi_cards=multi_cards)
+     if qwen4_family.uses_metal_converter(model, backend):         # a .strata tier on a Mac: converted at install, runs on `strata` (Q4-METAL's flow: install_qwen4_metal)
+         return install_qwen4_metal(a, family, fam, gpu, port, adopted, model=model, ctx=ctx, tag=tag, folder=folder, own=own, vram_gib=vram_gib, ram_gib=ram_gib, unified=unified, mtp_mode=mtp_mode,
+                                    effort=effort, ple_asked=ple_asked, kv=kv, vision=vision, loop_on=loop_on)
+@@ -12993,6 +12999,10 @@ def install_qwen4(a, family, gpu, hip, amd, cuda_tk, multi, port, ram, adopted):
+         rcards = getattr(a, "_roles_cards", None) or [gpu]
+         cfg.update(GR.mirror(GR.parse_saved(a._roles) or a._roles, rcards))
+         cfg["gpus_asked"] = True
++    elif len(multi_cards) >= 2:                             # the cards this launch was given: `gpu["index"]` is only the MAIN one
++        cfg["gpu"] = [int(c["index"]) for c in multi_cards]
++        cfg["gpu_order"] = "as_given"
++        cfg["gpus_asked"] = True
+     elif gpu.get("count", 1) > 1 or a.gpu is not None:
+         cfg["gpu"] = gpu["index"]
+         cfg["gpus_asked"] = True
+diff --git a/terminal/strata_cli/launch/runner.py b/terminal/strata_cli/launch/runner.py
+index 3cc7eb6eb..1e22a1d6d 100644
+--- a/terminal/strata_cli/launch/runner.py
++++ b/terminal/strata_cli/launch/runner.py
+@@ -656,6 +656,38 @@ EFFORT_KEYS = ("effort", "thinking", "ui_thinking_written", "reasoning_effort")
+ #: "--idle-unload" and exits with "unknown argument: --idle-unload", restart and exit again.
+ SERVER_CONFIG_OPTIONS = {"--idle-unload": "idle_unload_s"}
+ 
++#: The same trap for the SAMPLING defaults: `--set repeat_penalty=1.08` and `presence_penalty` / `frequency_penalty`
++#: / `repeat_last_n` are the server's (`serve/server.py` SAMPLING_ALIASES and the run config's "sampling" block),
++#: and the engine has no such option - it stops with "unknown argument: --repeat-penalty" and the container ends
++#: (issue: the Qwen4-35B-A3B GSQ-RCO stack). "--set KEY=VALUE" turns KEY into an engine flag, so these four were
++#: written straight into "args". They belong in cfg["sampling"]: a request that names none gets them, a request's
++#: own fields still win.
++SAMPLING_CONFIG_OPTIONS = {"--repeat-penalty": "repetition_penalty", "--presence-penalty": "presence_penalty",
++                           "--frequency-penalty": "frequency_penalty", "--repeat-last-n": "penalty_last_n"}
++#: the words that turn one of those off again (llama.cpp's spelling of "no penalty")
++_SAMPLING_OFF = ("", "off", "none", "false", "no")
++
++
++def take_sampling_options(a_changes: dict) -> dict:
++    """The sampling defaults a launch gave with --set: taken out of the engine changes and returned as
++    {sampling-key: number} (or {key: None} to remove it). A value that is not a number is refused in plain words,
++    the same way take_server_options does, rather than reaching the engine as a flag it does not know."""
++    out: dict[str, float | None] = {}
++    for flag, key in SAMPLING_CONFIG_OPTIONS.items():
++        if flag not in a_changes:
++            continue
++        value = a_changes.pop(flag)
++        if value is None or str(value).strip().lower() in _SAMPLING_OFF:
++            out[key] = None
++            continue
++        try:
++            number = float(str(value))
++        except ValueError:
++            raise LaunchError(f"{flag[2:]}={value} is not a number.",
++                              "Write it as a number, e.g. --set repeat_penalty=1.08, or leave it out.")
++        out[key] = int(number) if number.is_integer() else number
++    return out
++
+ 
+ def take_server_options(a_changes: dict) -> dict:
+     """The command-line choices that are server behavior, not engine options: taken out of the engine changes here,
+@@ -1000,6 +1032,7 @@ def derive_config(base: dict, s: S.LaunchSettings, *, bool_flags: frozenset[str]
+         extra = {k: v for k, v in extra.items() if k != "--draft"}
+     a_changes, e_changes = S.as_argv_changes(extra, bool_flags, word_flags) if extra else ({}, {})
+     server_set = take_server_options(a_changes)              # a server setting (--set idle-unload=...) never rides to the engine
++    sampling_set = take_sampling_options(a_changes)          # --set repeat_penalty=... is the server's "sampling" block, not an engine flag
+     arg_layers.layer(cfg, a_changes, prev, bool_flags)       # the one place that decides which value an option has
+     if is_qwen4 and not cfg.get(qwen4_family.LOOP_CONFIG_KEY):      # Loop is OFF (--loop off, or no Loop key): none of its flags stays, in either spelling, in "args" or in the person's copy in "user_args" (the layers above put them back from the installed config and the earlier launch)
+         from strata_control import user_args as _ua_off
+@@ -1025,6 +1058,27 @@ def derive_config(base: dict, s: S.LaunchSettings, *, bool_flags: frozenset[str]
+             cfg.pop(key, None)
+         else:
+             cfg[key] = value
++    if sampling_set:                                         # the same, in the run config's "sampling" block (serve reads it as the request defaults)
++        merged = dict(cfg["sampling"]) if isinstance(cfg.get("sampling"), dict) else {}
++        for key, value in sampling_set.items():
++            if value is None:
++                merged.pop(key, None)
++            else:
++                merged[key] = value
++        if merged:
++            cfg["sampling"] = merged
++        else:
++            cfg.pop("sampling", None)
++        # An earlier launch stored these as engine flags: in "args" and in the person's own "user_args" (the layer
++        # above puts those back). Left there they reach the engine again on the NEXT start - the engine stops with
++        # "unknown argument: --presence-penalty" and the container ends. Drop them in both spellings here.
++        from strata_control import user_args as _ua_samp
++        drop = frozenset(SAMPLING_CONFIG_OPTIONS)
++        for key in ("args", _ua_samp.USER_KEY):
++            if isinstance(cfg.get(key), list):
++                cfg[key] = _ua_samp.flat([g for g in _ua_samp.groups(cfg[key]) if _ua_samp.flag_of(g) not in drop])
++        if not cfg.get(_ua_samp.USER_KEY):
++            cfg.pop(_ua_samp.USER_KEY, None)
+     return cfg
+ 
+ 
+diff --git a/tools/docker/entrypoint.sh b/tools/docker/entrypoint.sh
+index 18cef0da6..e8b221ef4 100755
+--- a/tools/docker/entrypoint.sh
++++ b/tools/docker/entrypoint.sh
+@@ -230,10 +230,41 @@ case "$gpus" in ""|all|ALL) ;; *)
+   # `launch --gpu` is applied when a model is first set up; a model that is already set up keeps its card. So that GPU / GPUS take effect on
+   # a volume that already has the model, run settings that name another card are dropped: setup writes them again from the files that are there.
+   want=$(printf '%s' "$gpus" | tr -d ' ')
++  # The cards the run settings were made for, in the same shape as `want`: setup writes ONE number when it set the
++  # model up for one card (and for a family whose setup only knows the main card, Qwen4-35B-A3B among them), and a
++  # list when the install really was made for several. Comparing the two as text made "0" look different from "0,1"
++  # on EVERY start of a two-card install, so the run settings were deleted and setup ran again each time (no key
++  # added to them - a saved "sampling" block, a hand-edited option - survived a restart). Compare the SETS instead,
++  # and keep a settings file whose "gpu_roles" already name the cards this start asks for.
+   for c in /data/install/strata-*.json; do
+     [ -f "$c" ] || continue
+-    cur=$("$PYBIN" -c 'import json, sys; g = json.load(open(sys.argv[1])).get("gpu"); print(",".join(map(str, g)) if isinstance(g, list) else ("" if g is None else g))' "$c" 2>/dev/null)
+-    if [ "$cur" != "$want" ]; then
++    cur=$("$PYBIN" - "$c" "$want" <<'PY2'
++import json, sys
++path, want = sys.argv[1], sys.argv[2]
++try:
++    cfg = json.load(open(path, encoding="utf-8-sig"))
++except Exception:
++    print("")                       # unreadable: let setup build it again
++    sys.exit(0)
++roles = cfg.get("gpu_roles") if isinstance(cfg.get("gpu_roles"), dict) else {}
++on = sorted(int(k) for k, v in roles.items() if str(v).lower() in ("main", "helper"))
++if on:                              # the cards a roles-based config names, with the same meaning as GPUS
++    g = on
++else:
++    g = cfg.get("gpu")
++    g = g if isinstance(g, list) else ([] if g is None else [g])
++try:
++    have = sorted({int(x) for x in g})
++except (TypeError, ValueError):
++    have = []
++try:
++    ask = sorted({int(x) for x in str(want).split(",") if str(x).strip()})
++except ValueError:
++    ask = []
++print("same" if have == ask else ",".join(str(x) for x in have))
++PY2
++)
++    if [ "$cur" != "same" ]; then
+       say "The saved run settings use graphics card '${cur:-default}', GPU/GPUS asks for '$want': making them again (model files are kept)."
+       rm -f "$c"
+     fi
