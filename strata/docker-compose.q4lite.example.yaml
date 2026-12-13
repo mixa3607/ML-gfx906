@@ -1,0 +1,59 @@
+# Qwen4-35B-A3B test stack for the gfx906 image (the q4_lite shape engine is
+# packaged as its own component under components/shapes/q4_lite/engine/, see
+# README.md "Qwen4-35B-A3B engine").
+#
+#   export STRATA_IMAGE=ghcr.io/shjszwh/strata-gfx906:v0.2.28-rocm-10.1-YOUR_TAG
+#   export RENDER_GID=$(getent group render | cut -d: -f3)
+#   mkdir -p models data
+#   docker compose -f docker-compose.q4lite.example.yaml up strata-q4lite
+#
+# The model is Unsloth's GGUF (FAMILY: qwen4-35b-a3b). The files go in ./models,
+# read-only; with MODEL_PATH set and a file absent, the start stops with "is
+# missing" instead of downloading:
+#   Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf   24.7 GB   the weights
+#   Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf   11.5 GB   the PLE / n-gram table
+#   mmproj-BF16.gguf                               0.9 GB    the picture reader (VISION=on)
+# Smaller quants: MODEL: UD-IQ4_XS (20.5 GB shard 1) or UD-IQ3_XXS (17.2 GB);
+# each has its own shard 2 (the PLE table of that quant).
+#
+# Setup prepares the GGUF for the engine on first start (the trunk view, the
+# expert pack and the MTP draft runtime, about 27 GB of extra disk and a few
+# minutes; the draft runtime is built from the public Qwen repo, so the first
+# start needs network access to Hugging Face).
+#
+# The q4_lite component carries both programs: `strata` runs the Unsloth GGUF
+# builds (what this file starts) and `strata-q4-lite` runs the owner's .strata
+# packs (Compact / Balanced / Ultra) on the same gfx906 build. A .strata tier is
+# started by naming it as the model instead of a GGUF (see strata/README.md).
+
+services:
+  strata-q4lite:
+    image: ${STRATA_IMAGE:?set STRATA_IMAGE}
+    container_name: strata-q4lite
+    devices:
+      - /dev/kfd:/dev/kfd
+      - /dev/dri:/dev/dri
+    group_add:
+      - video
+      - "${RENDER_GID:?set RENDER_GID}"
+    shm_size: 2gb
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+    stop_grace_period: 120s
+    volumes:
+      - ./models:/models:ro
+      - ./data:/data
+    environment:
+      FAMILY: qwen4-35b-a3b
+      MODEL: UD-Q4_K_XL
+      MODEL_PATH: /models
+      GPUS: "0,1"
+      CONTEXT: 32k
+      VISION: "off"
+      # LOOP: "on" runs the Loop (2 steps) adapter this engine carries
+      # (Qwen4-35B-A3B only; off unless asked, and the draft layer is off while
+      # Loop is on). Left at its default here.
+    ports:
+      - "127.0.0.1:8080:8080"
