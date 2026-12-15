@@ -46,8 +46,9 @@ Record draft counters to establish whether speculation actually ran. Results
 from the earlier runner that forced `spec=0` are not the same benchmark mode.
 
 Each stdout JSONL row contains `id`, `phase` and a parsed `done` object; engine stderr
-is inherited. Both warmup and measurement results are kept, without aggregation.
-The native DS4 line is:
+is inherited, followed by a pooled summary table for `measurement` rows on stderr.
+Pass `--env KEY=VALUE` (repeatable) to override engine environment variables from the
+config for A/B runs. The native DS4 line is:
 
 ```text
 DONE generated prompt_tokens prompt_ms decode_ms finish drafts_accepted drafts_offered reused hits lookups
@@ -57,8 +58,9 @@ DONE generated prompt_tokens prompt_ms decode_ms finish drafts_accepted drafts_o
 `finish` is a string.
 
 Timings are native engine milliseconds, not client TTFT or per-token latency.
-The runner does not disable KV reuse; check `reused` before treating a result as
-a no-reuse baseline. Context capacity must cover the largest `pp + tg`.
+The runner forces `MAYA_DS4_SLOT_KEEP=0` (`DS4_SLOT_KEEP=0`) to avoid cross-run
+disk slot reuse; still check `reused` before treating a result as a no-reuse
+baseline. Context capacity must cover the largest `pp + tg`.
 
 ## Rebuilding requests
 
