@@ -58,7 +58,8 @@ RUN <<'EOF' bash
   rm -rf .git
 EOF
 RUN python3 -c 'import setup; setup.get_llama_cpp()'
-RUN python3 tools/vision/glm5next_patch.py third_party/llama.cpp
+RUN python3 tools/vision/glm5next_patch.py third_party/llama.cpp && \
+    python3 tools/vision/inkling2v_patch.py third_party/llama.cpp
 
 ############# Build #############
 FROM rocm_base AS build_maya
@@ -87,6 +88,17 @@ CMAKE_COMMON_ARGS=(
   -DMAYA_PORTABLE=ON
 )
 
+MAYA_TARGETS=(
+  maya
+  maya-ds4
+  maya-mm3
+  maya-hy4
+  maya-ik2
+  maya-ling
+  maya-qwen4moe
+)
+Q4_VERSION="0.1.0-dev+$(head -c 12 SOURCE_COMMIT)"
+
 CMAKE_ARGS=(
   "${CMAKE_COMMON_ARGS[@]}"
   -DCMAKE_HIP_COMPILER="$ROCM_PATH/llvm/bin/clang++"
@@ -94,6 +106,8 @@ CMAKE_ARGS=(
   -DCMAKE_PREFIX_PATH="$ROCM_PATH"
   -DCMAKE_HIP_COMPILER_ROCM_ROOT="$ROCM_PATH"
   -DCMAKE_HIP_ARCHITECTURES="$ROCM_ARCH"
+  -DQ4_HIP_ARCHITECTURES="$ROCM_ARCH"
+  -DQ4_VERSION="$Q4_VERSION"
   -DCMAKE_HIP_FLAGS="$CMAKE_HIP_FLAGS -w"
   -DMAYA_ENABLE_HIP=ON
   -DMAYA_ENABLE_CUDA=OFF
@@ -103,17 +117,27 @@ CMAKE_ARGS=(
   -DMAYA_GGML_DIR="$PWD/third_party/llama.cpp"
 )
 cmake -S . -B build-hip -G Ninja "${CMAKE_ARGS[@]}"
-cmake --build build-hip --target maya maya-ds4 maya-mm3 maya-hy4 --parallel "${MAYA_BUILD_JOBS:-$(nproc)}"
+cmake --build build-hip --target "${MAYA_TARGETS[@]}" --parallel "${MAYA_BUILD_JOBS:-$(nproc)}"
 
 CMAKE_ARGS=(
   "${CMAKE_COMMON_ARGS[@]}"
+  -DCMAKE_HIP_COMPILER="$ROCM_PATH/llvm/bin/clang++"
+  -DCMAKE_HIP_COMPILER_LAUNCHER=ccache
+  -DCMAKE_PREFIX_PATH="$ROCM_PATH"
+  -DCMAKE_HIP_COMPILER_ROCM_ROOT="$ROCM_PATH"
+  -DCMAKE_HIP_ARCHITECTURES="$ROCM_ARCH"
+  -DCMAKE_HIP_FLAGS="$CMAKE_HIP_FLAGS -w"
+  -DCMAKE_EXE_LINKER_FLAGS="-no-pie"
   -DLLAMA_DIR="$PWD/third_party/llama.cpp"
+  -DMAYA_VISION_HIP=ON
   -DMAYA_VISION_CUDA=OFF
+  -DMAYA_VISION_HIP_TARGETS="$ROCM_ARCH"
+  -DAMDGPU_TARGETS="$ROCM_ARCH"
 )
-cmake -S tools/vision -B build-vision-cpu -G Ninja "${CMAKE_ARGS[@]}"
-cmake --build build-vision-cpu --target maya-vision --parallel "${MAYA_BUILD_JOBS:-$(nproc)}"
+cmake -S tools/vision -B build-vision -G Ninja "${CMAKE_ARGS[@]}"
+cmake --build build-vision --target maya-vision --parallel "${MAYA_BUILD_JOBS:-$(nproc)}"
 
-# Let upstream setup reuse the precompiled engines instead of rebuilding them.
+# Let upstream setup reuse the precompiled engines and vision encoder instead of rebuilding them.
 python3 - <<'PY'
 import json
 import os
@@ -121,28 +145,49 @@ from pathlib import Path
 import setup
 
 rocm = str(Path(os.environ.get('ROCM_PATH', '/opt/rocm')).resolve())
+archs = os.environ['ROCM_ARCH'].split(';')
+llama = str(Path('third_party/llama.cpp').resolve())
 meta = {
   'backend': 'hip',
   'src': setup.source_hash(setup.ENGINE_SOURCES),
-  'archs': os.environ['ROCM_ARCH'].split(';'),
+  'archs': archs,
   'rocm': rocm,
   'gpu_ids': [0],
-  'llama': str(Path('third_party/llama.cpp').resolve()),
+  'llama': llama,
   'lib_dirs': [rocm + '/lib'],
-  'targets': ['maya', 'maya-ds4', 'maya-mm3', 'maya-hy4'],
+  'targets': ['maya', 'maya-ds4', 'maya-hy4', 'maya-ik2', 'maya-ling', 'maya-mm3', 'maya-qwen4moe'],
 }
 Path('build-hip/MAYA-BUILD.json').write_text(json.dumps(meta, indent=1) + '\n')
+
+vmeta = {
+  'backend': 'hip',
+  'src': setup.source_hash(('tools/vision',)),
+  'archs': archs,
+  'llama': llama,
+}
+Path('build-vision/MAYA-BUILD.json').write_text(json.dumps(vmeta, indent=1) + '\n')
 PY
 EOF
 
 ############# Runtime #############
 FROM rocm_base AS final
-ENV CMAKE_GENERATOR=Ninja
+ENV CMAKE_GENERATOR=Ninja \
+    MAYA_UPDATE_CHECK=0
 RUN python3 -m venv .venv
 ENV PATH="/opt/maya/.venv/bin:${PATH}"
 COPY --from=files_maya /opt/maya /opt/maya
-COPY --from=build_maya /opt/maya/build-hip/maya /opt/maya/build-hip/maya-ds4 /opt/maya/build-hip/maya-mm3 /opt/maya/build-hip/maya-hy4 /opt/maya/build-hip/MAYA-BUILD.json ./build-hip/
-COPY --from=build_maya /opt/maya/build-vision-cpu/bin/maya-vision ./build-vision-cpu/bin/
+COPY --from=build_maya \
+    /opt/maya/build-hip/maya \
+    /opt/maya/build-hip/maya-ds4 \
+    /opt/maya/build-hip/maya-mm3 \
+    /opt/maya/build-hip/maya-hy4 \
+    /opt/maya/build-hip/maya-ik2 \
+    /opt/maya/build-hip/maya-ling \
+    /opt/maya/build-hip/maya-qwen4moe \
+    /opt/maya/build-hip/MAYA-BUILD.json \
+    ./build-hip/
+COPY --from=build_maya /opt/maya/build-vision/bin/maya-vision ./build-vision/bin/
+COPY --from=build_maya /opt/maya/build-vision/MAYA-BUILD.json ./build-vision/
 COPY extra/ /opt/maya/
 RUN /opt/maya/install-python-deps.sh && /opt/maya/validate-build.sh
 

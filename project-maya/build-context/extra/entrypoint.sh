@@ -17,7 +17,8 @@ case "${1:-}" in
     # Setup writes its configs next to the source; keep them on the volume.
     mkdir -p /data/config
     shopt -s nullglob
-    for config in /opt/maya/maya-*-hip.json; do
+    for config in /opt/maya/maya-*.json; do
+      [[ "$config" == *.shared-settings.json ]] && continue
       cp "$config" /data/config/
     done
     ;;
