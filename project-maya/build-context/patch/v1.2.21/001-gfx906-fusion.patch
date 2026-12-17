@@ -1,0 +1,70 @@
+Allow decode fusion options and HIP defaults on wave64 builds (gfx906).
+Preserve logical-32 wave64 compatibility and every startup parity check.
+
+diff --git a/src/ds4/ds4_model.cu b/src/ds4/ds4_model.cu
+--- a/src/ds4/ds4_model.cu
++++ b/src/ds4/ds4_model.cu
+@@ -4226,23 +4226,17 @@ struct Model::Impl {
+         }
+         {
+             const char* v = ds4_env("DS4_HC_FUSE");   // (MAYA_DS4_HC_FUSE)
+-#if defined(MAYA_USE_HIP) && !defined(MAYA_HIP_WAVE64)
++#if defined(MAYA_USE_HIP)
+             const bool hip_def = v == nullptr && g.hc == 4 && g.dim % 32 == 0 && g.dim <= 8 * 1024 && g.sinkhorn >= 1;
+-            if (hip_def) v = "2";   // default on on HIP wave32 (DS4_HC_FUSE=0: off)
++            if (hip_def) v = "2";   // default on on HIP (DS4_HC_FUSE=0: off)
+ #endif
+             if (v != nullptr) {
+                 if (std::strcmp(v, "1") != 0 && std::strcmp(v, "2") != 0 && std::strcmp(v, "0") != 0) {
+                     err = std::string("DS4_HC_FUSE=") + v + ": 2, 1 or 0";
+                     return false;
+                 }
+                 hc_fuse = std::strcmp(v, "1") == 0 || std::strcmp(v, "2") == 0;
+                 hc_fuse_win = std::strcmp(v, "2") == 0;
+-#ifdef MAYA_HIP_WAVE64
+-                if (hc_fuse) {   // (its warp roundings are a 32-lane warp's)
+-                    err = std::string("DS4_HC_FUSE=") + v + " on a wave64 build";
+-                    return false;
+-                }
+-#endif
+                 if (hc_fuse && (g.hc != 4 || g.dim % 32 != 0 || g.dim > 8 * 1024 || g.sinkhorn < 1)) {
+                     err = std::string("DS4_HC_FUSE=") + v +
+                           ": not this model's shapes (4 streams, dim a multiple of 32 up to 8192)";
+@@ -4390,11 +4384,7 @@ struct Model::Impl {
+             const char* v = ds4_env("DS4_DECODE_TRIM");   // (MAYA_DS4_DECODE_TRIM)
+ #if defined(MAYA_USE_HIP)
+             if (v == nullptr) {
+-#ifdef MAYA_HIP_WAVE64
+-                v = "12";
+-#else
+                 v = (pk.gguf && g.ff % 32 == 0 && g.q_lora % 32 == 0) ? "15" : "12";   // default on on HIP (DS4_DECODE_TRIM=0: off)
+-#endif
+             }
+ #endif
+             if (v != nullptr) {
+@@ -4406,12 +4396,6 @@ struct Model::Impl {
+                     return false;
+                 }
+                 decode_trim = (int) b;
+-#ifdef MAYA_HIP_WAVE64
+-                if (decode_trim & 3) {   // (the int8 roundings are a 32-lane warp's)
+-                    err = std::string("DS4_DECODE_TRIM=") + v + ": bits 1 / 2 on a wave64 build";
+-                    return false;
+-                }
+-#endif
+                 if (((decode_trim & 1) && (!pk.gguf || g.ff % 32 != 0)) ||
+                     ((decode_trim & 2) && (!pk.gguf || g.q_lora % 32 != 0))) {
+                     err = std::string("DS4_DECODE_TRIM=") + v +
+@@ -4433,12 +4417,6 @@ struct Model::Impl {
+             }
+             route_fuse = std::strcmp(v, "1") == 0 || std::strcmp(v, "2") == 0;
+             route_fuse_win = std::strcmp(v, "2") == 0;
+-#ifdef MAYA_HIP_WAVE64
+-            if (route_fuse) {   // (its warp reductions are a 32-lane warp's)
+-                err = std::string("DS4_ROUTE_FUSE=") + v + " on a wave64 build";
+-                return false;
+-            }
+-#endif
+             if (route_fuse && ahead_mode != 1) {   // (no other lookahead mode changes under it)
+                 err = std::string("DS4_ROUTE_FUSE=") + v + " takes one layer of lookahead (DS4_AHEAD 1), not " +
+                       std::to_string(ahead_mode);
