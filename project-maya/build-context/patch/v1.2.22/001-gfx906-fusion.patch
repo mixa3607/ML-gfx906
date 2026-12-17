@@ -4,10 +4,10 @@ Preserve logical-32 wave64 compatibility and every startup parity check.
 diff --git a/src/ds4/ds4_model.cu b/src/ds4/ds4_model.cu
 --- a/src/ds4/ds4_model.cu
 +++ b/src/ds4/ds4_model.cu
-@@ -4226,23 +4226,17 @@ struct Model::Impl {
-         }
+@@ -4233,23 +4233,17 @@ struct Model::Impl {
          {
              const char* v = ds4_env("DS4_HC_FUSE");   // (MAYA_DS4_HC_FUSE)
+             hc_fuse_explicit = v != nullptr;
 -#if defined(MAYA_USE_HIP) && !defined(MAYA_HIP_WAVE64)
 +#if defined(MAYA_USE_HIP)
              const bool hip_def = v == nullptr && g.hc == 4 && g.dim % 32 == 0 && g.dim <= 8 * 1024 && g.sinkhorn >= 1;
@@ -30,8 +30,8 @@ diff --git a/src/ds4/ds4_model.cu b/src/ds4/ds4_model.cu
                  if (hc_fuse && (g.hc != 4 || g.dim % 32 != 0 || g.dim > 8 * 1024 || g.sinkhorn < 1)) {
                      err = std::string("DS4_HC_FUSE=") + v +
                            ": not this model's shapes (4 streams, dim a multiple of 32 up to 8192)";
-@@ -4390,11 +4384,7 @@ struct Model::Impl {
-             const char* v = ds4_env("DS4_DECODE_TRIM");   // (MAYA_DS4_DECODE_TRIM)
+@@ -4399,11 +4393,7 @@ struct Model::Impl {
+             decode_trim_explicit = v != nullptr;
  #if defined(MAYA_USE_HIP)
              if (v == nullptr) {
 -#ifdef MAYA_HIP_WAVE64
@@ -42,7 +42,7 @@ diff --git a/src/ds4/ds4_model.cu b/src/ds4/ds4_model.cu
              }
  #endif
              if (v != nullptr) {
-@@ -4406,12 +4396,6 @@ struct Model::Impl {
+@@ -4415,12 +4405,6 @@ struct Model::Impl {
                      return false;
                  }
                  decode_trim = (int) b;
@@ -55,7 +55,7 @@ diff --git a/src/ds4/ds4_model.cu b/src/ds4/ds4_model.cu
                  if (((decode_trim & 1) && (!pk.gguf || g.ff % 32 != 0)) ||
                      ((decode_trim & 2) && (!pk.gguf || g.q_lora % 32 != 0))) {
                      err = std::string("DS4_DECODE_TRIM=") + v +
-@@ -4433,12 +4417,6 @@ struct Model::Impl {
+@@ -4443,12 +4427,6 @@ struct Model::Impl {
              }
              route_fuse = std::strcmp(v, "1") == 0 || std::strcmp(v, "2") == 0;
              route_fuse_win = std::strcmp(v, "2") == 0;
