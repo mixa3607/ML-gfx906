@@ -12,16 +12,23 @@ source ../.build/build-common.sh
 : "${STRATA_IMAGE:="docker.io/mixa3607/strata-gfx906"}"
 : "${STRATA_ROCM_VERSION:="10.1"}"
 : "${STRATA_REPO:="https://github.com/Niko1221/Strata.git"}"
-: "${STRATA_BRANCH:="v0.2.29"}"
+: "${STRATA_BRANCH:="v0.2.41"}"
 : "${STRATA_COMMIT:=""}"
 : "${STRATA_CMAKE_HIP_FLAGS:=""}"
 : "${STRATA_CCACHE_MAXSIZE:="2G"}"
-: "${STRATA_PATCH:="v0.2.29.patch"}"
+: "${STRATA_PATCH:="v0.2.41.patch"}"
 : "${STRATA_PICTURE_READER:="cpu"}"
 : "${STRATA_IS_RELEASE:="0"}"
 : "${STRATA_PUSH:="1"}"
 : "${STRATA_PRESET_NAME:="${STRATA_BRANCH}-rocm-${STRATA_ROCM_VERSION}"}"
 : "${STRATA_BASE_IMAGE:="${ROCM_IMAGE}:${STRATA_ROCM_VERSION}-complete"}"
+: "${STRATA_PULL:="1"}"
+: "${STRATA_LOG_DIR:="./logs"}"
+# Optional build-time proxy for the containers doing the apt/pip/git work (the
+# Docker daemon does not inherit the shell proxy; pass the address it can reach).
+: "${STRATA_BUILD_PROXY:=""}"
+# Optional Python package index for the image's Terminal venv (empty: pip default).
+: "${STRATA_PIP_INDEX_URL:=""}"
 
 if [ "$STRATA_IS_RELEASE" == "1" ]; then
   IMAGE_TAGS=(
@@ -84,16 +91,29 @@ function build {
     --progress plain
     --target final
     --file ./build-image.Dockerfile
-    --pull
   )
+  if [ "$STRATA_PULL" == "1" ]; then
+    DOCKER_EXTRA_ARGS+=(--pull)
+  fi
+  if [ -n "$STRATA_BUILD_PROXY" ]; then
+    DOCKER_EXTRA_ARGS+=(
+      --build-arg "http_proxy=${STRATA_BUILD_PROXY}"
+      --build-arg "https_proxy=${STRATA_BUILD_PROXY}"
+      --build-arg "all_proxy=${STRATA_BUILD_PROXY}"
+      --build-arg "no_proxy=localhost,127.0.0.1"
+    )
+  fi
+  if [ -n "$STRATA_PIP_INDEX_URL" ]; then
+    DOCKER_EXTRA_ARGS+=(--build-arg "PIP_INDEX_URL=${STRATA_PIP_INDEX_URL}")
+  fi
 
   if [ "$STRATA_PUSH" == "1" ]; then
     DOCKER_EXTRA_ARGS+=(--push)
   fi
 
-  mkdir -p ./logs
+  mkdir -p "$STRATA_LOG_DIR"
   print INFO "Build Strata"
-  docker buildx build "${DOCKER_EXTRA_ARGS[@]}" ./build-context 2>&1 | tee "./logs/build_$(date +%Y%m%d%H%M%S).log"
+  docker buildx build "${DOCKER_EXTRA_ARGS[@]}" ./build-context 2>&1 | tee "${STRATA_LOG_DIR}/build_$(date +%Y%m%d%H%M%S).log"
 }
 
 build_dispatch check build "$@"
