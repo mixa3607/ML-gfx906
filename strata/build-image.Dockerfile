@@ -13,8 +13,9 @@ ARG CCACHE_MAXSIZE="2G"
 # keeps the ~1-1.4 GB of VRAM for the experts and stays off the GPU reader that
 # upstream checks on no gfx906 card (docs/AMD_HIP.md).
 ARG STRATA_PICTURE_READER="cpu"
-# The image carries three engines: strata (the Flash-Next geometry, Qwen3.8-Flash-Next
-# and the Qwen4-35B-A3B .strata tiers) under components/engine/, the same source
+# The image carries four engines: strata (the Flash-Next geometry, Qwen3.8-Flash-Next
+# and the Qwen4-35B-A3B .strata tiers) plus strata-dsv41 (DeepSeek-V4.1-Flash-1214)
+# under components/engine/ and components/shapes/dsv41/engine/, the same source
 # built at -DSTRATA_GEOMETRY=q4_lite (Qwen4-35B-A3B Unsloth GGUF) as the shape
 # component strata-q4-lite under components/shapes/q4_lite/engine/, and the
 # NemoChonk runtime strata-nemochonk (Mistral 5 NemoChonk Nano) under
@@ -116,19 +117,24 @@ CMAKE_HIP_ARGS=(
 # "Failed to find nvcc" (src/inkling2/CMakeLists.txt:197, new since v0.2.16).  It is
 # not part of the package, and upstream's own Dockerfile.src has the same switch.
 # strata-hy4 is off: the image no longer carries the Hy4-Flash engine.
+# strata-dsv41 is on: the DeepSeek-V4.1-Flash-1214 cleanroom engine is built
+# through the gfx906 platform compat layer (STRATA_BUILD_DSV41_GFX906) and
+# packaged below as the shape component strata-dsv41.
 cmake -S engine -B build -G Ninja \
   "${CMAKE_HIP_ARGS[@]}" \
   -DSTRATA_HIP_GFX906=ON \
   -DSTRATA_ENABLE_HIP=OFF \
   -DSTRATA_BUILD_INKLING=OFF \
   -DSTRATA_BUILD_HY4=OFF \
+  -DSTRATA_BUILD_DSV41=ON \
+  -DSTRATA_BUILD_DSV41_GFX906=ON \
   -DSTRATA_BUILD_TESTS=OFF
 
 # tools/packaging/engine_targets.sh answers "strata strata_kq" even where ninja
 # rejects strata_kq (its dry-run probe exits 0), so decide from the build graph.
-targets="strata"
+targets="strata strata-dsv41"
 if grep -qE '^build [^:]*libstrata_kq\.so' build/build.ninja 2>/dev/null; then
-  targets="strata strata_kq"
+  targets="strata strata-dsv41 strata_kq"
 fi
 echo "engine targets: $targets"
 cmake --build build --target $targets --parallel "$(nproc)"
@@ -282,6 +288,36 @@ python3 tools/packaging/nemochonk/build.py \
   --build-dir /tmp/build-nemochonk --out /out/components/shapes/nemochonk/engine \
   --commit "$(cut -c1-12 SOURCE_COMMIT 2>/dev/null || echo 000000000000)" \
   --jobs "$(nproc)"
+
+# DeepSeek-V4.1-Flash-1214 (strata-dsv41, shape dsv41): the cleanroom engine built
+# above in the main gfx906 tree. Stage it with its ROCm libraries, clear the
+# linker's absolute /opt/rocm path from RPATH, and package it as the shape
+# component strata-dsv41 (tools/packaging/dsv41/verify_pkg.py checks the layout).
+mkdir -p /stage-dsv41/licenses /out/components/shapes/dsv41/engine
+cp build/strata-dsv41 /stage-dsv41/
+cp LICENSE /stage-dsv41/licenses/LICENSE-strata.txt
+cp tools/packaging/dsv41/NOTICE-dsv41.txt /stage-dsv41/licenses/NOTICE-dsv41.txt
+dsv41_build_id="$(cut -c1-12 SOURCE_COMMIT 2>/dev/null || echo 000000000000)+rocm-x86_64"
+cat > /stage-dsv41/BUILD.json <<JSON
+{"version": "${version:-dev}", "source": "docker build", "archs": "$ROCM_ARCH", "portable": true, "backend": "hip", "shape": "dsv41", "platform": "linux-x86_64", "build_id": "$dsv41_build_id", "model_family": "deepseek41", "toolkit": "rocm"}
+JSON
+python3 tools/packaging/collect_libs.py \
+  --binary /stage-dsv41/strata-dsv41 --out /stage-dsv41 \
+  --search "$ROCM_PATH/lib" --search "$ROCM_PATH/lib/rocm_sysdeps" --search "$ROCM_PATH/lib/llvm/lib" \
+  --data-arch "$ROCM_ARCH" \
+  --data "$ROCM_PATH/lib/rocblas/library=rocblas/library" \
+  --data "$ROCM_PATH/lib/hipblaslt/library=hipblaslt/library"
+for f in /stage-dsv41/strata-dsv41 /stage-dsv41/*.so /stage-dsv41/*.so.*; do
+  [ -f "$f" ] && [ ! -L "$f" ] && patchelf --set-rpath '$ORIGIN' "$f"
+done
+python3 tools/packaging/package_engine.py \
+  --src /stage-dsv41 --backend hip --arch "$ROCM_ARCH" --variant "$ROCM_ARCH" \
+  --version "${version:-dev}" --out /out/components/shapes/dsv41/engine \
+  --build-id "$dsv41_build_id" --shape dsv41 --entrypoint strata-dsv41 \
+  --include "licenses/*" --tree
+for d in /out/components/shapes/dsv41/engine/*/; do
+  python3 tools/packaging/dsv41/verify_pkg.py "$d" --no-run
+done
 EOF_DOCKERFILE
 
 ############# Copy and install all #############
@@ -331,7 +367,7 @@ RUN set -e; \
       echo "== $d"; \
       PYTHONPATH=/opt/strata/terminal /opt/strata/terminal/python/bin/python3 -c 'import sys; from pathlib import Path; from strata_control import engine_component as ec; ec.verify(ec.read_manifest_any(Path(sys.argv[1])), full=True)' "$d"; \
       readers=0; \
-      for f in "$d"strata "$d"strata-nemochonk "$d"strata-vision "$d"strata-vision-hip; do \
+      for f in "$d"strata "$d"strata-dsv41 "$d"strata-nemochonk "$d"strata-vision "$d"strata-vision-hip; do \
         [ -f "$f" ] || continue; \
         miss=$(LD_LIBRARY_PATH="$d:/opt/rocm/lib" ldd "$f" 2>/dev/null | grep 'not found' | grep -v -E 'libcuda\.so|libnvidia|libhsa-runtime64|libdrm_amdgpu' || true); \
         if [ -n "$miss" ]; then echo "MISSING LIBS in $f"; echo "$miss"; exit 1; fi; \
@@ -349,8 +385,13 @@ RUN set -e; \
         nc=$(LD_LIBRARY_PATH="$d:/opt/rocm/lib" "$d"strata-nemochonk --version 2>/dev/null | head -1 | cut -d' ' -f1); \
         if [ "$nc" != "strata-nemochonk" ]; then echo "'$d'strata-nemochonk does not name itself ('$nc'): check_program would refuse the component"; exit 1; fi;; \
       esac; \
-      case "$d" in */shapes/nemochonk/*) ;; *) \
+      case "$d" in */shapes/nemochonk/*|*/shapes/dsv41/*) ;; *) \
         if [ "$readers" -lt 1 ]; then echo "no picture reader in $d: this image was built without one"; exit 1; fi;; \
+      esac; \
+      case "$d" in */shapes/dsv41/*) \
+        if [ ! -f "$d"strata-dsv41 ]; then echo "the dsv41 component has no strata-dsv41"; exit 1; fi; \
+        ds4=$(LD_LIBRARY_PATH="$d:/opt/rocm/lib" "$d"strata-dsv41 --version 2>/dev/null | head -1 | cut -d' ' -f1); \
+        if [ "$ds4" != "strata-dsv41" ]; then echo "'$d'strata-dsv41 does not name itself ('$ds4')"; exit 1; fi;; \
       esac; \
       echo "libraries of $d resolve inside this image, and its programs start"; \
     done

@@ -1,3 +1,15 @@
+diff --git a/engine/CMakeLists.txt b/engine/CMakeLists.txt
+index 85f6bdb..be16113 100644
+--- a/engine/CMakeLists.txt
++++ b/engine/CMakeLists.txt
+@@ -1441,6 +1441,7 @@ endif()
+ # ---- strata-dsv41: DeepSeek-V4.1-Flash-1214 cleanroom CUDA + HIP + AVX2/AVX-512 engine (src/dsv41) ----
+ # OFF by default so existing CI presets stay unchanged; zero ggml / zero llama.cpp / zero MMQ dependencies.
+ option(STRATA_BUILD_DSV41 "Build strata-dsv41: DeepSeek-V4.1-Flash-1214 cleanroom CUDA/HIP + AVX2/AVX-512 engine" OFF)
++option(STRATA_BUILD_DSV41_GFX906 "Build strata-dsv41 on the gfx906 CUDA-compat HIP toolchain" OFF)
+ if(STRATA_BUILD_DSV41 AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/src/dsv41/CMakeLists.txt")
+   add_subdirectory(src/dsv41 dsv41)
+ endif()
 diff --git a/engine/cmake/backends/hip.cmake b/engine/cmake/backends/hip.cmake
 index 5d89e60..4e38a79 100644
 --- a/engine/cmake/backends/hip.cmake
@@ -172,6 +184,60 @@ index dae7c7f..55f2bfd 100644
      if (batch_gdn_deferred_on()) {
          for (size_t i = 0; i < slots.size(); ++i) {
              for (size_t j = 0; j < i; ++j)
+diff --git a/engine/src/dsv41/CMakeLists.txt b/engine/src/dsv41/CMakeLists.txt
+index 0cd4890..ea88b82 100644
+--- a/engine/src/dsv41/CMakeLists.txt
++++ b/engine/src/dsv41/CMakeLists.txt
+@@ -199,8 +199,25 @@ if(STRATA_BUILD_TESTS AND EXISTS "${_dsv41_tests_dir}/ds4_q10_test.cpp")
+ endif()
+ 
+ # GPU targets (CUDA or AMD HIP): strata_dsv41_kernels, strata-dsv41, ds4_q10_cuda_test / ds4_q10_hip_test.
+-if((STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP) AND NOT STRATA_HIP_GFX906)
++# STRATA_BUILD_DSV41_GFX906 opts the cleanroom DeepSeek engine into the gfx906 CUDA-compat HIP toolchain.
++if((STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP) AND (NOT STRATA_HIP_GFX906 OR STRATA_BUILD_DSV41_GFX906))
+   find_package(Threads REQUIRED)
++  if(STRATA_HIP_GFX906)
++    # Source-file properties set in the parent engine/ scope do not inherit into this
++    # subdirectory, so compile this engine's .cu sources as HIP on the gfx906 toolchain.
++    file(GLOB_RECURSE _dsv41_gfx906_cu CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/*.cu")
++    set_source_files_properties(${_dsv41_gfx906_cu} PROPERTIES LANGUAGE HIP)
++    # The gfx906 toolchain compiles CUDA sources through its platform/hip_compat
++    # layer without STRATA_USE_HIP; this cleanroom engine uses that define to pick
++    # its own HIP arithmetic, launch and cuBLAS/HIPBLAS paths.  hip_extra.h adds
++    # the CUDA names this engine uses that platform/hip_compat does not map.
++    add_library(strata_dsv41_gfx906_runtime INTERFACE)
++    target_link_libraries(strata_dsv41_gfx906_runtime INTERFACE CUDA::cudart)
++    target_compile_definitions(strata_dsv41_gfx906_runtime INTERFACE STRATA_USE_HIP=1 __HIP_PLATFORM_AMD__=1)
++    file(TO_CMAKE_PATH "${_dsv41_engine_root}/include/strata/dsv41/hip_extra.h" _dsv41_hip_extra_hdr)
++    target_compile_options(strata_dsv41_gfx906_runtime INTERFACE
++      "$<$<COMPILE_LANGUAGE:HIP,CXX>:SHELL:-include ${_dsv41_hip_extra_hdr}>")
++  endif()
+   if(STRATA_ENABLE_HIP)
+     set(_dsv41_hip_compat_dir "${_dsv41_engine_root}/include/strata/hip_compat")
+     if(TARGET strata_hip_runtime)
+@@ -253,6 +270,9 @@ if((STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP) AND NOT STRATA_HIP_GFX906)
+     endif()
+     set(_dsv41_gpu_runtime CUDA::cudart)
+     set(_dsv41_gpu_blas CUDA::cublas)
++    if(STRATA_HIP_GFX906)
++      set(_dsv41_gpu_runtime strata_dsv41_gfx906_runtime)
++    endif()
+   endif()
+ 
+   set(_dsv41_kernels_srcs
+@@ -335,6 +355,12 @@ if((STRATA_ENABLE_CUDA OR STRATA_ENABLE_HIP) AND NOT STRATA_HIP_GFX906)
+     "${CMAKE_CURRENT_SOURCE_DIR}/ds4_packinfo.cpp"
+     "${_dsv41_engine_root}/src/platform/io_priority.cpp"
+   )
++  if(STRATA_HIP_GFX906)
++    # wmma_gemm.cu supplies the non-GFX11 fallback stub of strata_pf_gemm_f16_ld
++    # (returns false, so gemm() keeps hipBLAS) on the gfx906 toolchain.
++    set_source_files_properties("${_dsv41_engine_root}/src/prefill/wmma_gemm.cu" PROPERTIES LANGUAGE HIP)
++    target_sources(strata-dsv41 PRIVATE "${_dsv41_engine_root}/src/prefill/wmma_gemm.cu")
++  endif()
+   set_source_files_properties("${CMAKE_CURRENT_SOURCE_DIR}/ds4_main.cpp"
+     PROPERTIES COMPILE_DEFINITIONS "DS4_BUILD_ID=\"${STRATA_BUILD_ID}\"")
+   target_include_directories(strata-dsv41 PRIVATE
 diff --git a/engine/src/nemochonk/hip/CMakeLists.txt b/engine/src/nemochonk/hip/CMakeLists.txt
 index d7a789f..138498c 100644
 --- a/engine/src/nemochonk/hip/CMakeLists.txt
@@ -490,13 +556,22 @@ index 347f00c..c104060 100644
          sys.exit(1)
 -
 diff --git a/terminal/strata_cli/launch/runner.py b/terminal/strata_cli/launch/runner.py
-index 85d6491..797b82f 100644
+index 85d6491..78028cf 100644
 --- a/terminal/strata_cli/launch/runner.py
 +++ b/terminal/strata_cli/launch/runner.py
-@@ -847,6 +847,38 @@ EFFORT_KEYS = ("effort", "thinking", "ui_thinking_written", "reasoning_effort")
- #: "--idle-unload" and exits with "unknown argument: --idle-unload", restart and exit again.
- SERVER_CONFIG_OPTIONS = {"--idle-unload": "idle_unload_s"}
+@@ -843,9 +843,43 @@ WEB_SAMPLING_KEYS = ("temperature", "top_p", "top_k", "min_p")     # the editabl
+ EFFORT_KEYS = ("effort", "thinking", "ui_thinking_written", "reasoning_effort")
  
+ #: Advanced-table options (--set, a preset's extra table) that the server reads from the run config, not from the
+-#: engine's command line (serve/server.py). Written into the engine args they stop the engine: it knows no
+-#: "--idle-unload" and exits with "unknown argument: --idle-unload", restart and exit again.
+-SERVER_CONFIG_OPTIONS = {"--idle-unload": "idle_unload_s"}
++#: engine's command line (serve/server.py; serve/runconfig.py EDITABLE). Written into the engine args they stop the
++#: engine: it knows no "--idle-unload" / "--engine-silence-s" and exits with "unknown argument: ...".
++#: engine_silence_s matters on gfx906: CPU vision plus ~104 GB of CPU experts can keep a picture prompt silent
++#: past the default 300 s, so the Docker launch needs a way to raise it without hand-editing the run config.
++SERVER_CONFIG_OPTIONS = {"--idle-unload": "idle_unload_s", "--engine-silence-s": "engine_silence_s"}
++
 +#: The same trap for the SAMPLING defaults: `--set repeat_penalty=1.08` and `presence_penalty` / `frequency_penalty`
 +#: / `repeat_last_n` are the server's (`serve/server.py` SAMPLING_ALIASES and the run config's "sampling" block),
 +#: and the engine has no such option - it stops with "unknown argument: --repeat-penalty" and the container ends
@@ -528,11 +603,21 @@ index 85d6491..797b82f 100644
 +                              "Write it as a number, e.g. --set repeat_penalty=1.08, or leave it out.")
 +        out[key] = int(number) if number.is_integer() else number
 +    return out
-+
+ 
  
  def take_server_options(a_changes: dict) -> dict:
-     """The command-line choices that are server behavior, not engine options: taken out of the engine changes here,
-@@ -1281,6 +1313,7 @@ def derive_config(base: dict, s: S.LaunchSettings, *, bool_flags: frozenset[str]
+@@ -863,8 +897,8 @@ def take_server_options(a_changes: dict) -> dict:
+         try:
+             number = float(str(value))
+         except ValueError:
+-            raise LaunchError(f"idle-unload={value} is not a number of seconds.",
+-                              "Use 0 or 'off' to never unload, or a number of seconds such as 300.")
++            raise LaunchError(f"{flag[2:]}={value} is not a number of seconds.",
++                              "Write 0 or 'off' (idle-unload only), or a number of seconds such as 300.")
+         out[key] = int(number) if number.is_integer() else number
+     return out
+ 
+@@ -1281,6 +1315,7 @@ def derive_config(base: dict, s: S.LaunchSettings, *, bool_flags: frozenset[str]
          extra = {k: v for k, v in extra.items() if k != "--draft"}
      a_changes, e_changes = S.as_argv_changes(extra, bool_flags, word_flags) if extra else ({}, {})
      server_set = take_server_options(a_changes)              # a server setting (--set idle-unload=...) never rides to the engine
@@ -540,7 +625,7 @@ index 85d6491..797b82f 100644
      if is_qwen4 and s.vision in ("off", "no"):
          cfg.pop("vision", None)                             # Serve adds --vision whenever it finds the reader section.
          a_changes["--vision"] = None                        # Override saved arguments and hand edits for this launch.
-@@ -1309,6 +1342,27 @@ def derive_config(base: dict, s: S.LaunchSettings, *, bool_flags: frozenset[str]
+@@ -1309,6 +1344,27 @@ def derive_config(base: dict, s: S.LaunchSettings, *, bool_flags: frozenset[str]
              cfg.pop(key, None)
          else:
              cfg[key] = value

@@ -2,7 +2,8 @@
 
 [Strata](https://github.com/Niko1221/Strata) inference image for AMD `gfx906`.
 The image builds the engines from source: the main Strata engine (Qwen3.8-Flash-Next
-and the Qwen4-35B-A3B `.strata` tiers), the Qwen4-35B-A3B engine compiled at the
+and the Qwen4-35B-A3B `.strata` tiers), the DeepSeek-V4.1-Flash-1214 engine
+(`strata-dsv41`), the Qwen4-35B-A3B engine compiled at the
 `q4_lite` geometry (the Unsloth GGUF builds), the NemoChonk engine
 (`strata-nemochonk`, Mistral 5 NemoChonk Nano `.strata` packs) and the CPU picture
 reader; model weights are downloaded separately.
@@ -22,7 +23,9 @@ Requires Docker Buildx and a ROCm base image that still ships gfx906 kernels
 The recipe follows the gfx906 source build of
 [`docs/AMD_HIP.md`](https://github.com/Niko1221/Strata/blob/v0.2.41/docs/AMD_HIP.md):
 `-DSTRATA_HIP_GFX906=ON` on `engine/` (the default Flash-Next geometry and, in a
-second build tree, `-DSTRATA_GEOMETRY=q4_lite`), the NemoChonk engine from
+second build tree, `-DSTRATA_GEOMETRY=q4_lite`), `strata-dsv41` from the same
+`engine/` build (`-DSTRATA_BUILD_DSV41=ON -DSTRATA_BUILD_DSV41_GFX906=ON`), the
+NemoChonk engine from
 `engine/src/nemochonk/hip` (`NC_HIP_ARCH=gfx906`, target `ncx`, packaged as
 `strata-nemochonk`), and a reader from `terminal/tools/vision`; all are packaged
 with `tools/packaging/package_engine.py`.
@@ -54,6 +57,14 @@ that upstream does not have yet:
   the fast paths are compiled out for the gfx906 toolchain (`!STRATA_HIP_GFX906`)
   as they were in the previous preset; upstream already carries the
   `session.cpp` guards and the MTP-cluster guard that the older patch had.
+- **DeepSeek-V4.1-Flash-1214 engine on gfx906** (`engine/CMakeLists.txt`,
+  `engine/src/dsv41/CMakeLists.txt`): upstream skips `strata-dsv41` on gfx906.
+  The opt-in `STRATA_BUILD_DSV41_GFX906` compiles this engine's `.cu` sources as
+  HIP through the platform compat layer, defines `STRATA_USE_HIP=1` for its
+  cleanroom HIP paths, force-includes its `hip_extra.h` CUDA-name shim, and
+  links `src/prefill/wmma_gemm.cu`'s non-GFX11 fallback stub so dense prefill
+  uses hipBLAS. Its component (`components/shapes/dsv41/engine/`) bundles the
+  gfx906 rocBLAS Tensile kernels, which the engine needs at prompt time.
 - **q4_lite gfx906 build** (`engine/src/q4lite/CMakeLists.txt`): the gfx906 arch
   takes the platform compat layer (logical 32-lane warps) and `STRATA_HIP_GFX906`
   instead of the wave32 `STRATA_WMMA_GFX11` marker, so the shared headers keep
@@ -78,7 +89,9 @@ that upstream does not have yet:
   of comparing text (`"0"` vs `"0,1"`), so a two-card run config is not deleted
   and re-created on every start; `--set repeat_penalty=...` and the other
   sampling defaults are written to the run config's `sampling` block instead of
-  being passed to the engine as unknown flags.
+  being passed to the engine as unknown flags; `--set engine_silence_s=...` is
+  accepted as a server setting so a slow CPU-vision / CPU-expert picture prompt
+  can raise the default 300 s silence limit.
 
 `build-context/patch/empty.patch` is for a release that needs none; a release
 that needs another one gets a patch file named after it and a preset bump.
@@ -167,6 +180,11 @@ component this image carries (`FAMILY: qwen4-35b-a3b`, the Unsloth GGUF; setup
 prepares the trunk view, the expert pack and the MTP draft runtime on first
 start). NemoChonk uses `FAMILY=nemochonk`, `MODEL=Ultra` (or `Compact`),
 `MODEL_PATH=/models` and a `tokenizer/` folder beside the pack.
+DeepSeek-V4.1-Flash-1214 uses `FAMILY=deepseek41`, `MODEL=GSQ-RCO-IQ1_M` (or
+`GSQ-RCO-IQ1_S` / `GSQ-RCO-IQ2_XXS`), `MODEL_PATH=/models` holding the 5 GGUF
+shards, the Engram GGUF (`DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf`), the
+DSpark-3 drafter (`dspark-DeepSeek-V4.1-Flash-1214-MXFP4.gguf`) and the
+`mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf` projector; no pack step is needed.
 
 Log in to the destination registry and run from this directory:
 
@@ -208,3 +226,14 @@ the build containers (apt/pip/git) without changing the Docker daemon, and
   a correctness-first compatibility path, not a performance path. The runtime
   loads the pack, tokenizer and CPU Vision sidecar from `MODEL_PATH` (or a
   `tokenizer/` folder beside the pack).
+- **DeepSeek-V4.1-Flash-1214**: newly enabled gfx906 compatibility build
+  (`strata-dsv41`). The same host ran `GSQ-RCO-IQ1_M` (5 GGUF shards, Engram
+  IQ4_NL, DSpark-3, BF16 mmproj) with `GPUS=0,1`, `CONTEXT=32768`,
+  `VISION=cpu`, `DRAFTING=auto`. Both cards loaded 16.8 / 16.9 GiB and the
+  intro and picture answers were coherent Chinese; the CPU vision tower
+  described the Go-board scene correctly. DSpark-3 drafting accepted 185 of 361
+  offered drafts (51.3%; engine log `drafts ... kept` and `/metrics` totals).
+  With 104.2 GiB of routed experts on the CPU lane, the 969-token picture
+  prompt took 832 s (1.2 tok/s), so picture requests need
+  `engine_silence_s` raised above the default 300 s; text prompts read at
+  28 tok/s and decoded at ~10 tok/s.
