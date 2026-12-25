@@ -12,8 +12,12 @@ on:
         required: true
         default: ""
       strata_tag:
-        description: "Strata tag to build (e.g. v0.2.41); patch is <tag>.patch"
+        description: "Strata tag to build (e.g. v0.2.41); default patch is <tag>.patch, override with strata_patch"
         required: true
+        default: ""
+      strata_patch:
+        description: "Patch file under strata/build-context/patch/ (empty = <strata_tag>.patch)"
+        required: false
         default: ""
       force_build:
         description: "Rebuild even if the preview image already exists"
@@ -32,7 +36,7 @@ jobs:
       STRATA_REPO: "https://github.com/Niko1221/Strata.git"
       STRATA_ROCM_VERSION: "10.1"
       STRATA_BRANCH: "${{ inputs.strata_tag }}"
-      STRATA_PATCH: "${{ format('{0}.patch', inputs.strata_tag) }}"
+      STRATA_PATCH: "${{ inputs.strata_patch || format('{0}.patch', inputs.strata_tag) }}"
       STRATA_CMAKE_HIP_FLAGS: ""
       STRATA_PICTURE_READER: "cpu"
       STRATA_IMAGE: "ghcr.io/shjszwh/strata-gfx906"
@@ -47,6 +51,15 @@ jobs:
         with:
           ref: ${{ inputs.build_ref }}
           fetch-depth: 0
+
+      - name: Check patch
+        run: |
+          test -f "strata/build-context/patch/$STRATA_PATCH" || {
+            echo "Patch not found: strata/build-context/patch/$STRATA_PATCH"
+            ls strata/build-context/patch/
+            exit 1
+          }
+          echo "Building Strata $STRATA_BRANCH with patch $STRATA_PATCH"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
