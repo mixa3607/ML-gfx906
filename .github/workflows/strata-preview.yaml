@@ -12,11 +12,11 @@ on:
         required: true
         default: ""
       strata_tag:
-        description: "Strata tag to build (e.g. v0.2.41); default patch is <tag>.patch, override with strata_patch"
-        required: true
+        description: "Strata tag to build (empty = latest Strata release, e.g. v0.2.42)"
+        required: false
         default: ""
       strata_patch:
-        description: "Patch file under strata/build-context/patch/ (empty = <strata_tag>.patch)"
+        description: "Patch under strata/build-context/patch/ (empty = latest v*.patch on build_ref; .patch optional)"
         required: false
         default: ""
       force_build:
@@ -35,12 +35,9 @@ jobs:
     env:
       STRATA_REPO: "https://github.com/Niko1221/Strata.git"
       STRATA_ROCM_VERSION: "10.1"
-      STRATA_BRANCH: "${{ inputs.strata_tag }}"
-      STRATA_PATCH: "${{ inputs.strata_patch || format('{0}.patch', inputs.strata_tag) }}"
       STRATA_CMAKE_HIP_FLAGS: ""
       STRATA_PICTURE_READER: "cpu"
       STRATA_IMAGE: "ghcr.io/shjszwh/strata-gfx906"
-      STRATA_PRESET_NAME: "${{ inputs.strata_tag }}-rocm-10.1"
       STRATA_IS_RELEASE: "0"
       STRATA_PUSH: "1"
       STRATA_BASE_IMAGE: "docker.io/mixa3607/rocm-gfx906:10.1-complete"
@@ -52,14 +49,64 @@ jobs:
           ref: ${{ inputs.build_ref }}
           fetch-depth: 0
 
-      - name: Check patch
+      - name: Resolve Strata ref and patch
+        env:
+          GITHUB_TOKEN: "${{ github.token }}"
+          INPUT_STRATA_TAG: "${{ inputs.strata_tag }}"
+          INPUT_STRATA_PATCH: "${{ inputs.strata_patch }}"
         run: |
-          test -f "strata/build-context/patch/$STRATA_PATCH" || {
-            echo "Patch not found: strata/build-context/patch/$STRATA_PATCH"
-            ls strata/build-context/patch/
+          set -euo pipefail
+          patch_dir="strata/build-context/patch"
+
+          # Strata ref: explicit tag/branch, or the latest release when left empty.
+          STRATA_BRANCH="$INPUT_STRATA_TAG"
+          if [ -z "$STRATA_BRANCH" ]; then
+            STRATA_BRANCH="$("$GITHUB_WORKSPACE/.github/scripts/github_get_last" \
+              --type release --repo "$STRATA_REPO" --github-token "$GITHUB_TOKEN")" || \
+              STRATA_BRANCH="$(git ls-remote --tags "$STRATA_REPO" 'refs/tags/v*' |
+                sed -n 's|^.*refs/tags/||p' | sort -V | tail -1)"
+          fi
+          if [ -z "$STRATA_BRANCH" ]; then
+            echo "Could not resolve the latest Strata release from $STRATA_REPO." >&2
             exit 1
-          }
-          echo "Building Strata $STRATA_BRANCH with patch $STRATA_PATCH"
+          fi
+          # Fail here, not inside the Docker build, when the name is not a Strata ref.
+          if ! git ls-remote --exit-code "$STRATA_REPO" \
+                 "refs/tags/$STRATA_BRANCH" "refs/heads/$STRATA_BRANCH" >/dev/null; then
+            echo "STRATA_BRANCH='$STRATA_BRANCH' is neither a tag nor a branch of $STRATA_REPO." >&2
+            echo "Give a Strata tag such as v0.2.42 (or leave strata_tag empty)." >&2
+            exit 1
+          fi
+
+          # Patch: explicit name (with or without .patch), or the latest v*.patch
+          # present in build_ref, so a branch under debugging needs no extra input.
+          want="$INPUT_STRATA_PATCH"
+          if [ -z "$want" ]; then
+            STRATA_PATCH="$(ls -1 "$patch_dir" | grep -E '^v[0-9].*\.patch$' | sort -V | tail -1 || true)"
+            if [ -z "$STRATA_PATCH" ]; then
+              echo "No versioned patch found in $patch_dir on build_ref." >&2
+              echo "Set strata_patch explicitly (e.g. empty.patch or v0.2.41.patch)." >&2
+              exit 1
+            fi
+          else
+            STRATA_PATCH="${want#"$patch_dir"/}"
+            case "$STRATA_PATCH" in
+              *.patch) ;;
+              *) STRATA_PATCH="${STRATA_PATCH}.patch" ;;
+            esac
+          fi
+          if [ ! -f "$patch_dir/$STRATA_PATCH" ]; then
+            echo "Patch not found: $patch_dir/$STRATA_PATCH" >&2
+            echo "Available patches on $GITHUB_REF_NAME:" >&2
+            ls -1 "$patch_dir" >&2
+            exit 1
+          fi
+
+          STRATA_PRESET_NAME="${STRATA_BRANCH}-rocm-${STRATA_ROCM_VERSION}"
+          echo "STRATA_BRANCH=$STRATA_BRANCH"           >> "$GITHUB_ENV"
+          echo "STRATA_PATCH=$STRATA_PATCH"             >> "$GITHUB_ENV"
+          echo "STRATA_PRESET_NAME=$STRATA_PRESET_NAME" >> "$GITHUB_ENV"
+          echo "Building Strata $STRATA_BRANCH with patch $STRATA_PATCH (preset $STRATA_PRESET_NAME)"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
