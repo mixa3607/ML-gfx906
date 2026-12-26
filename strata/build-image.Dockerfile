@@ -1,3 +1,5 @@
+# syntax=docker/dockerfile:1
+
 ARG ROCM_IMAGE="docker.io/mixa3607/rocm-gfx906:10.1-complete"
 ARG ROCM_ARCH="gfx906"
 ARG STRATA_REPO="https://github.com/Niko1221/Strata.git"
@@ -26,13 +28,8 @@ ARG STRATA_PICTURE_READER="cpu"
 
 ############# Base image #############
 FROM ${ROCM_IMAGE} AS rocm_base
-ARG http_proxy
-ARG https_proxy
-ARG all_proxy
-ARG no_proxy
 
-RUN rm -f /etc/apt/sources.list.d/gfx906.sources && \
-    apt-get update && \
+RUN apt-get update && \
     apt-get install -y --no-install-recommends \
       ca-certificates libatomic1 libgomp1 python3 tini git python3-venv && \
     rm -rf /var/lib/apt/lists/*
@@ -49,10 +46,6 @@ ARG STRATA_REPO
 ARG STRATA_BRANCH
 ARG STRATA_COMMIT
 ARG STRATA_PATCH
-ARG http_proxy
-ARG https_proxy
-ARG all_proxy
-ARG no_proxy
 
 RUN <<'EOF' bash
   set -euo pipefail
@@ -73,13 +66,8 @@ ARG ROCM_ARCH
 ARG CMAKE_HIP_FLAGS
 ARG CCACHE_MAXSIZE
 ARG STRATA_PICTURE_READER
-ARG http_proxy
-ARG https_proxy
-ARG all_proxy
-ARG no_proxy
 
-RUN rm -f /etc/apt/sources.list.d/gfx906.sources && \
-    apt-get update && \
+RUN apt-get update && \
     apt-get install -y --no-install-recommends build-essential cmake ninja-build ccache python3 patchelf && \
     rm -rf /var/lib/apt/lists/*
 COPY --from=files_strata /src /src
@@ -322,14 +310,8 @@ EOF_DOCKERFILE
 
 ############# Copy and install all #############
 FROM rocm_base AS final
-ARG http_proxy
-ARG https_proxy
-ARG all_proxy
-ARG no_proxy
-ARG PIP_INDEX_URL=""
 
-RUN rm -f /etc/apt/sources.list.d/gfx906.sources && \
-    apt-get update && \
+RUN apt-get update && \
     apt-get install -y --no-install-recommends \
       tini ca-certificates libgomp1 libatomic1 python3 python3-venv \
       libdrm2 libdrm-amdgpu1 libelf1t64 libtinfo6 libpci3 && \
@@ -348,11 +330,7 @@ RUN chmod 0755 /opt/strata/entrypoint.sh /opt/strata/healthcheck.sh /usr/local/b
 RUN set -eux; \
     cd /opt/strata/terminal; \
     python3 -m venv python; \
-    if [ -n "${PIP_INDEX_URL}" ]; then \
-      python/bin/pip install --no-cache-dir -i "${PIP_INDEX_URL}" -r requirements.txt -r requirements-monitor.txt; \
-    else \
-      python/bin/pip install --no-cache-dir -r requirements.txt -r requirements-monitor.txt; \
-    fi; \
+    python/bin/pip install --no-cache-dir -r requirements.txt -r requirements-monitor.txt; \
     bin/strata --version
 
 # The component manifest hashes, every library of the programs resolves against

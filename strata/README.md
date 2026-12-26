@@ -96,6 +96,21 @@ that upstream does not have yet:
 `build-context/patch/empty.patch` is for a release that needs none; a release
 that needs another one gets a patch file named after it and a preset bump.
 
+`STRATA_PICTURE_READER` picks the reader the component carries:
+
+| Value | Reader in the package | Use |
+| --- | --- | --- |
+| `cpu` (default) | `strata-vision` | Pictures are read on the processor |
+| `gpu` | `strata-vision-hip` | `terminal/tools/vision` with `STRATA_VISION_HIP` |
+| `both` | both programs | Upstream's AMD package layout |
+
+`cpu` is the default because the reader the Terminal picks is the CPU one on a
+card under 24 GB of VRAM, and gfx906 cards are 16 GB (MI50, Radeon VII) or 32 GB
+(MI60); upstream also checks pictures on no gfx906 card. A package with only
+`strata-vision-hip` makes the Terminal turn pictures off on a 16 GB card (its
+`Pictures could not be switched on` line), so the CPU reader is required, not
+optional, and the build fails when the reader it was asked for is missing.
+
 ## Qwen4-35B-A3B (q4_lite)
 
 Qwen4-35B-A3B is the `qwen4exp` architecture at the `q4_lite` geometry, so its
@@ -194,46 +209,18 @@ export STRATA_CMAKE_HIP_FLAGS="-mllvm -amdgpu-sched-strategy=max-ilp"
 ./build-and-push.image.sh
 ```
 
-For a local build without a registry push, set `STRATA_PUSH=0`, point `ROCM_IMAGE`
-at a locally present base image, set `STRATA_PULL=0`, and use
-`STRATA_LOG_DIR` for the build log. `STRATA_BUILD_PROXY` passes an HTTP proxy to
-the build containers (apt/pip/git) without changing the Docker daemon, and
-`STRATA_PIP_INDEX_URL` selects the package index for the Terminal venv.
-
 ### Verification status
 
-- **Qwen3.8-Flash-Next (GGUF and `.strata`)**: the main gfx906 engine path is
-  the maintained path. On 2x Radeon Pro VII (2x16 GiB, 126 GiB RAM) the v0.2.41
-  image ran `UD-IQ4_XS-v31` (local 4-shard files) with `KV=int8`, `VISION=cpu`,
-  `GPUS=0,1` and DFlash2 drafting on both cards: the intro reply was coherent
-  Chinese, the CPU picture reader described `image-test.jpg` correctly, and the
-  two test requests reported 107 accepted drafts out of 265 offered (40.4%).
-- **Qwen4-35B-A3B (GGUF)**: the maintained GGUF path. The same host ran
-  `GSQ-RCO-IQ3_XXS` with the local BF16 n-gram table, `KV=int8`, `VISION=cpu`,
-  `GPUS=0,1` and MTP: the intro and picture answers were coherent, the picture
-  reader described the Go-board scene correctly, and the two test requests
-  reported 118 accepted drafts out of 198 offered (59.6%). The default Q8_0
-  n-gram table is not in the local model folder; the BF16 table in `ngram/` was
-  found and used instead.
-- **Mistral 5 NemoChonk Nano**: newly enabled gfx906 compatibility build
-  (`strata-nemochonk`). The same host ran `Ultra` with `KV=bf16`,
-  `VISION=cpu` and `DRAFTING=off`: the intro and picture answers were coherent,
-  the CPU vision path described the Go-board scene correctly, and the run used
-  one card (the `.strata` runtime loads one GPU). DMTP-5 is not enabled for
-  gfx906 (the Terminal prints that this card does not draft with DMTP-5 and
-  does not load the shard); no acceptance rate applies. The engine uses the
-  generic expert path and FP16 hipBLAS prefill (no WMMA/FDOT2 kernels), so it is
-  a correctness-first compatibility path, not a performance path. The runtime
-  loads the pack, tokenizer and CPU Vision sidecar from `MODEL_PATH` (or a
-  `tokenizer/` folder beside the pack).
-- **DeepSeek-V4.1-Flash-1214**: newly enabled gfx906 compatibility build
-  (`strata-dsv41`). The same host ran `GSQ-RCO-IQ1_M` (5 GGUF shards, Engram
-  IQ4_NL, DSpark-3, BF16 mmproj) with `GPUS=0,1`, `CONTEXT=32768`,
-  `VISION=cpu`, `DRAFTING=auto`. Both cards loaded 16.8 / 16.9 GiB and the
-  intro and picture answers were coherent Chinese; the CPU vision tower
-  described the Go-board scene correctly. DSpark-3 drafting accepted 185 of 361
-  offered drafts (51.3%; engine log `drafts ... kept` and `/metrics` totals).
-  With 104.2 GiB of routed experts on the CPU lane, the 969-token picture
-  prompt took 832 s (1.2 tok/s), so picture requests need
-  `engine_silence_s` raised above the default 300 s; text prompts read at
-  28 tok/s and decoded at ~10 tok/s.
+- **Qwen3.8-Flash-Next (GGUF and `.strata`)**: the maintained main-engine path;
+  verified on gfx906 with CPU pictures and DFlash2 drafting.
+- **Qwen4-35B-A3B (GGUF)**: the maintained `q4_lite` path; verified on gfx906
+  with CPU pictures and MTP drafting.
+- **Mistral 5 NemoChonk Nano (`strata-nemochonk`)**: compatibility build on
+  gfx906, verified for text and CPU pictures. DMTP-5 drafting is not enabled on
+  this architecture, and the `.strata` runtime loads one GPU. The engine uses
+  the generic expert path and FP16 hipBLAS prefill (no WMMA/FDOT2 kernels), so
+  it is a correctness-first compatibility path, not a performance path.
+- **DeepSeek-V4.1-Flash-1214 (`strata-dsv41`)**: compatibility build on gfx906,
+  verified for text and CPU pictures with DSpark-3 drafting. Large routed-expert
+  sets offload to the CPU lane, so picture prompts may need
+  `--set engine_silence_s=...` raised above the default 300 s.
