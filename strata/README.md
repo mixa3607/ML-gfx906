@@ -1,9 +1,11 @@
 # Strata gfx906
 
 [Strata](https://github.com/Niko1221/Strata) inference image for AMD `gfx906`.
-Two engines, a `.strata` host and a picture reader are built from source into the
-image: the Strata engine (Qwen3.8-Flash-Next), the Qwen4-35B-A3B engine (the
-`q4_lite` shape, GGUF), its `strata-q4-lite` host for the `.strata` packs, and the
+The image builds the engines from source: the main Strata engine (Qwen3.8-Flash-Next
+and the Qwen4-35B-A3B `.strata` tiers), the DeepSeek-V4.1-Flash-1214 engine
+(`strata-dsv41`), the Qwen4-35B-A3B engine compiled at the
+`q4_lite` geometry (the Unsloth GGUF builds), the NemoChonk engine
+(`strata-nemochonk`, Mistral 5 NemoChonk Nano `.strata` packs) and the CPU picture
 reader; model weights are downloaded separately.
 
 > **Community-maintained subproject.** This `strata/` subproject is **not
@@ -18,250 +20,81 @@ Requires Docker Buildx and a ROCm base image that still ships gfx906 kernels
 (see [ROCm](../rocm/README.md)); the current image builds on
 `docker.io/mixa3607/rocm-gfx906:10.1-complete`.
 
-The recipe is the gfx906 source build of
-[`docs/AMD_HIP.md`](https://github.com/Niko1221/Strata/blob/v0.2.29/docs/AMD_HIP.md):
-`-DSTRATA_HIP_GFX906=ON` on `engine/`, a reader from `terminal/tools/vision`,
-both packaged with `tools/packaging/package_engine.py`. The engine is built
-three times: the default Flash-Next geometry, `-DSTRATA_GEOMETRY=q4_lite`
-(Qwen4-35B-A3B GGUF, see below), and that shape's standalone `.strata` host from
-its own project (`engine/src/q4lite`, `-DQ4LITE_HIP=ON`, see below).
+The recipe follows the gfx906 source build of
+[`docs/AMD_HIP.md`](https://github.com/Niko1221/Strata/blob/v0.2.41/docs/AMD_HIP.md):
+`-DSTRATA_HIP_GFX906=ON` on `engine/` (the default Flash-Next geometry and, in a
+second build tree, `-DSTRATA_GEOMETRY=q4_lite`), `strata-dsv41` from the same
+`engine/` build (`-DSTRATA_BUILD_DSV41=ON -DSTRATA_BUILD_DSV41_GFX906=ON`), the
+NemoChonk engine from
+`engine/src/nemochonk/hip` (`NC_HIP_ARCH=gfx906`, target `ncx`, packaged as
+`strata-nemochonk`), and a reader from `terminal/tools/vision`; all are packaged
+with `tools/packaging/package_engine.py`.
 
 `engine/` is configured with `-DSTRATA_BUILD_INKLING=OFF`: `STRATA_HIP_GFX906`
 forces `STRATA_ENABLE_CUDA` on (every `.cu` is compiled as HIP) and the
-`src/inkling2` subproject, new after `v0.2.16` and on by default, reacts to that
-flag with `enable_language(CUDA)` and stops configure at `Failed to find nvcc`.
-The image does not package `strata-inkling`, and upstream's own
-`tools/docker/Dockerfile.src` exposes the same switch as `BUILD_INKLING`.
+`src/inkling2` subproject reacts to that flag with `enable_language(CUDA)` and
+stops configure at `Failed to find nvcc`. The image does not package
+`strata-inkling`, and upstream's own `tools/docker/Dockerfile.src` exposes the
+same switch as `BUILD_INKLING`. `-DSTRATA_BUILD_HY4=OFF` and the other optional
+shape engines stay off.
 
-The current preset is Strata `v0.2.29`, built with
-`build-context/patch/v0.2.29.patch`. Since `v0.2.17` upstream maps the two HIP
-stream-priority aliases the gfx906 build uses and lists `gfx906` in the
-architectures the Terminal accepts, both of them fixes from the
-`shjszwh/mi50-Strata` fork, so the patch carries only what is still missing:
+The current preset is Strata `v0.2.41`, built with
+`build-context/patch/v0.2.41.patch`. The patch carries the gfx906-specific fixes
+that upstream does not have yet:
 
-- `cudaDeviceGetP2PAttribute`, `cudaDeviceP2PAttr`,
-  `cudaDevP2PAttrNativeAtomicSupported` and `cudaDeviceGetPCIBusId`, which the
-  peer-access code added after `v0.2.16` uses
-  (`engine/src/core/peer_experts.cpp`; upstream PR
-  [Niko1221/Strata#7121](https://github.com/Niko1221/Strata/pull/7121)).
-- The gfx906 toolchain force-includes the compat `cuda_runtime.h` into every HIP
-  translation unit (`engine/cmake/backends/hip.cmake`). nvcc injects its runtime
-  header implicitly and clang HIP does not; upstream's wave32 HIP backend solves
-  this with `strata_hip_runtime`, the gfx906 toolchain had no equivalent. Since
-  `v0.2.25` the `q4_lite` geometry's `kv_fp8.hpp` reaches `qsa.cu` through
-  `kv_stream.hpp` ahead of its own `<cuda_runtime.h>` and uses `__forceinline__`
-  there, which stopped every daily build at `unknown type name '__forceinline__'`
-  (the `uint8_t` errors after it are the same parse cascade).
-- `cudaErrorInvalidValue` → `hipErrorInvalidValue` in the compat shim
-  (`engine/include/strata/platform/hip_compat/strata_hip.h`). The shim maps the
-  error enums the gfx906 build uses but this one was missing: `gdn_chunk.cu`
-  (the GDN chunked recurrence) returns it on the HIP branch, where there is no
-  wmma variant, and the build stopped at `use of undeclared identifier
-  'cudaErrorInvalidValue'`. Upstream's wave32 HIP build force-includes the older
-  `strata/hip_compat` shim, which already carries the mapping; the gfx906
-  toolchain uses the `platform/hip_compat` one.
-- `cudaDevAttrIntegrated` → `hipDeviceAttributeIntegrated` and
-  `cudaMemset2DAsync` → `hipMemset2DAsync` (same shim), what `v0.2.29` added:
-  `qsa_select.cu`'s Strix-Halo gate reads the integrated flag inside its
-  `#if defined(__HIPCC__)` host block (the daily build stopped at
-  `use of undeclared identifier 'cudaDevAttrIntegrated'`), and `session.cpp`'s
-  deferred-GDN reset calls the 2D memset on the `!STRATA_USE_HIP` lane the
-  gfx906 build keeps. HIP spells both with the same names and signatures.
-- The MTP pick cluster launch stays CUDA-only
-  (`engine/src/kernels/cuda/verify_kernels.cu`): `v0.2.29`'s
-  `mtp_pick_cluster_ok` and the cluster branch of `mtp_greedy_select_prob` call
-  `cudaLaunchKernelEx`/`cudaFuncGetAttributes`/`cudaOccupancyMaxActiveClusters`
-  with `cudaLaunchConfig_t`/`cudaLaunchAttribute`, unguarded — the HIP compile
-  stops at the undeclared types. `qsa_select.cu` routes the same sm_90+
-  cluster pattern through `#if defined(__HIPCC__)` stubs, so this does the
-  same; the HIP build keeps the plain `mtp_greedy_select_prob_kernel` launch
-  (`STRATA_MTP_PICK_CLUSTER` is 0 without `__CUDA_ARCH__`, the cluster kernel
-  body never compiles cluster PTX either).
-- The deferred-GDN and grouped-append fast paths stay off the HIP toolchain
-  (`engine/src/core/session.cpp`, `engine/src/core/verify.cpp`): `v0.2.29` keeps
-  `gdn_deferred_flush`, `gdn_step_norm_groups_deferred`, `kv_append_q8_groups`
-  and `native_qsa_indexer_append_groups` under `#if !defined(__HIPCC__)`, but
-  calls them on the `!STRATA_USE_HIP` lane — the wave32 HIP and Metal builds
-  define `STRATA_USE_HIP` and take the fallbacks, the gfx906 toolchain defines
-  neither, so the first v0.2.29 build linked `strata` against kernels that were
-  never built (four undefined symbols at the `[150/150]` link). Those kernels
-  are wave32-spelled (`__shfl_xor_sync(0xffffffffu, ...)` half-warp sums over
-  `blockDim (S, RG)`), so compiling them on wave64 is not the fix: the guards
-  now carry `!defined(STRATA_HIP_GFX906)` (a toolchain-wide compile definition)
-  and the gfx906 build takes the same fallbacks — no deferred GDN (the session
-  core answers "deferred GDN is CUDA-only"), the per-token/steps appends
-  instead of the grouped launches.
-- `strata-q4-lite` builds on gfx906 (`engine/src/q4lite/CMakeLists.txt`, also
-  what lets the image carry the `.strata` host, see below). The project's HIP
-  lane hard-coded the wave32 side: it always used `include/strata/hip_compat`
-  (whose `__shfl_*` wrappers take HIP's own `width = 32` with no wave64 mapping
-  and whose `__ballot_sync` is the whole-wave `__ballot`) and always defined
-  `STRATA_WMMA_GFX11`. On `gfx906` it now takes
-  `include/strata/platform/hip_compat` — the logical-32-lane warp contract the
-  gfx906 engine build uses — and defines `STRATA_HIP_GFX906` instead of the
-  wave32 marker; both are gated on `Q4LITE_HIP_ARCH MATCHES "gfx906"`, so the
-  wave32 cards keep exactly the old build. Without the define the compile
-  stopped at `'__builtin_amdgcn_permlanex16' needs target feature gfx10-insts`
-  in `engine/src/kernels/cuda/s26_tsum.cuh` and `dflash2.cu`: both files already
-  guard the intrinsic with `!defined(STRATA_HIP_GFX906)` (with `__shfl_xor_sync`
-  on the gfx906 side), the q4lite project just never set the macro; the
-  `__builtin_amdgcn_wmma_*_w32` bodies of `q4_hc.cu`, `q4_gdn_wmma*.inc`,
-  `q4_gdn_halo.cuh` and `q4_moe_i8_dev.inc` stay behind their own
-  `__gfx11__`/`__gfx12__` guards, and the host declines those paths at run time
-  by `gcnArchName`.
-
-Three further hunks are **runtime** fixes rather than build fixes. They live in
-the same `v0.2.29.patch` because the Dockerfile applies exactly one patch file
-(`COPY patch/${STRATA_PATCH}`), so a second gfx906 patch would need the build
-recipe changed; all three are upstream bugs that a container hits on a
-multi-card AMD host rather than gfx906 kernel work, so they are candidates for
-an upstream PR once the public build has settled:
-
-- **The GPU count is written as one card.** `install_qwen4` and
-  `install_qwen4_gguf` (`terminal/setup.py`) receive `multi` - the cards the
-  setup was given, `[0, 1]` for `--gpus 0,1` - and never read it: the only card
-  written is `gpu["index"]`, a scalar. Every other install path
-  (`install_hy4_flash`, `install_inkling2`) resolves the selection through
-  `_multi_gpu_cards(multi, ...)` and writes a list. The patch does the same in
-  both Qwen4-35B-A3B installers (`cfg["gpu"] = [int(c["index"]) for c in
-  multi_cards]`, `gpu_order` `as_given`), which is what `runner.apply_cards`
-  writes for the same launch, so setup and the launcher agree on the shape.
-- **The entrypoint deletes the run settings on every start.** With `GPUS="0,1"`
-  and a config whose `gpu` is the scalar above, `tools/docker/entrypoint.sh`
-  compares the two as text - `"0" != "0,1"` - prints `The saved run settings use
-  graphics card '0', GPU/GPUS asks for '0,1': making them again`, and `rm`s the
-  file, so setup runs again on every container start. Nothing added to the
-  installed config survives a restart (a `sampling` block, a hand-edited
-  option), and the log fills with `Preparing ...` lines. The patch compares the
-  **card sets** instead of the strings, and treats a config whose `gpu_roles`
-  name the requested cards as matching. With the first hunk in place the
-  mismatch no longer occurs on a fresh install; this one keeps an existing
-  volume usable.
-- **`--set <sampling option>` puts a server setting on the engine's command
-  line.** `--set repeat_penalty=1.08 presence_penalty=0.2` is the natural way to
-  ask for default penalties (`STRATA_SET` in a Docker stack), but
-  `take_server_options` only knew `--idle-unload`, so the flags were written into
-  `cfg["args"]` and the engine answered `unknown argument: --repeat-penalty` and
-  exited 1 - the container then ends with `[X] strata launch stopped with code
-  6`. The patch adds `take_sampling_options`, which takes those options out of
-  the engine changes and writes them into the run config's `sampling` block
-  (where `serve/server.py` reads them), refuses a non-number in plain words, and
-  drops the same flags from an earlier launch's `args`/`user_args` so a volume
-  that already carries them starts clean.
+- **gfx906 toolchain and compat shim** (`engine/cmake/backends/hip.cmake`,
+  `engine/include/strata/platform/hip_compat/`): the force-include of the compat
+  `cuda_runtime.h` into every HIP translation unit (clang HIP does not inject it
+  the way nvcc does), the `cudaErrorInvalidValue`, `cudaDevAttrIntegrated`,
+  `cudaMemset2DAsync`, `cudaPointerAttributes`/`cudaPointerGetAttributes`,
+  `cudaOccupancyMaxActiveBlocksPerMultiprocessor`, `cudaGraphInstantiateWithFlags`,
+  `cudaErrorNoKernelImageForDevice`, host-pointer helper and the cuBLAS names
+  (`CUBLAS_GEMM_DEFAULT_TENSOR_OP`, `CUBLAS_COMPUTE_32F_FAST_TF32`,
+  `cudaDataType_t`, `cublasComputeType_t`, `cublasSgemmStridedBatched`,
+  `cublasGemmStridedBatchedEx`) that the 0.2.41 sources and the NemoChonk
+  runtime use, plus a compat `cuda_bf16.h`.
+- **deferred-GDN and grouped-append fallbacks** (`engine/src/core/verify.cpp`):
+  the fast paths are compiled out for the gfx906 toolchain (`!STRATA_HIP_GFX906`)
+  as they were in the previous preset; upstream already carries the
+  `session.cpp` guards and the MTP-cluster guard that the older patch had.
+- **DeepSeek-V4.1-Flash-1214 engine on gfx906** (`engine/CMakeLists.txt`,
+  `engine/src/dsv41/CMakeLists.txt`): upstream skips `strata-dsv41` on gfx906.
+  The opt-in `STRATA_BUILD_DSV41_GFX906` compiles this engine's `.cu` sources as
+  HIP through the platform compat layer, defines `STRATA_USE_HIP=1` for its
+  cleanroom HIP paths, force-includes its `hip_extra.h` CUDA-name shim, and
+  links `src/prefill/wmma_gemm.cu`'s non-GFX11 fallback stub so dense prefill
+  uses hipBLAS. Its component (`components/shapes/dsv41/engine/`) bundles the
+  gfx906 rocBLAS Tensile kernels, which the engine needs at prompt time.
+- **q4_lite gfx906 build** (`engine/src/q4lite/CMakeLists.txt`): the gfx906 arch
+  takes the platform compat layer (logical 32-lane warps) and `STRATA_HIP_GFX906`
+  instead of the wave32 `STRATA_WMMA_GFX11` marker, so the shared headers keep
+  the wave32-only intrinsics out of this compile. This project is no longer
+  packaged as a separate program: since 0.2.34 the Qwen4 `.strata` tiers run on
+  the main `strata` engine, and `package_engine.py` refuses a q4_lite package
+  that contains `strata-q4-lite`.
+- **NemoChonk engine on gfx906** (`engine/src/nemochonk/hip/CMakeLists.txt`,
+  `engine/src/nemochonk/nc_kernels.cu`, `engine/src/nemochonk/ncx/ncx_arch.hpp`):
+  a gfx906 build of the `ncx` runtime through the platform compat layer. gfx906
+  has wave64, no WMMA and no FDOT2, and its rocBLAS has no BF16 GEMM kernels:
+  the patch keeps the RDNA WMMA/FDOT2 kernels off, adds a conservative
+  `GFX906` arch-table entry, makes the SM query report a pre-Ampere device and
+  implements the prefill linear path with an FP16 hipBLAS GEMM (BF16 operands
+  converted in a per-device scratch) with a GEMV fallback. The `.strata` pack
+  loader, tokenizer, CPU picture reader and generic expert path are otherwise
+  upstream's.
+- **runtime fixes for multi-card hosts and `--set`** (`terminal/setup.py`,
+  `terminal/strata_cli/launch/runner.py`, `tools/docker/entrypoint.sh`): the
+  Qwen4 installers write every card selected with `--gpus` instead of only the
+  main card; the entrypoint compares the saved card **set** with `GPUS` instead
+  of comparing text (`"0"` vs `"0,1"`), so a two-card run config is not deleted
+  and re-created on every start; `--set repeat_penalty=...` and the other
+  sampling defaults are written to the run config's `sampling` block instead of
+  being passed to the engine as unknown flags; `--set engine_silence_s=...` is
+  accepted as a server setting so a slow CPU-vision / CPU-expert picture prompt
+  can raise the default 300 s silence limit.
 
 `build-context/patch/empty.patch` is for a release that needs none; a release
 that needs another one gets a patch file named after it and a preset bump.
-
-## Qwen4-35B-A3B engine (q4_lite)
-
-Qwen4-35B-A3B is the `qwen4exp` architecture at the `q4_lite` geometry, so its
-engine is the same Strata source configured with `-DSTRATA_GEOMETRY=q4_lite`
-(`cmake/strata_geometry.cmake`) in a second build tree. It is packaged as the
-shape component `strata-q4-lite` under `components/shapes/q4_lite/engine/`
-(`package_engine.py --shape q4_lite`), beside the Strata engine's
-`components/engine/` — the layout upstream's release images use
-(`terminal/strata_control/shape_engine.py`). The Terminal picks it by the model:
-`FAMILY=qwen4-35b-a3b` runs on this component, `FAMILY=unsloth`
-(Qwen3.8-Flash-Next) on the main engine.
-
-Unlike the custom Hy4-Flash runner, `q4_lite` is a compile of the Strata engine:
-the package passes the same hipBLASLt tuning check and carries the same picture
-reader, and the image's component check asks the engine its geometry
-(`strata --geometry` must answer `q4_lite`, the same check the Terminal runs when
-a shape engine is installed). The geometry adds the Loop adapter
-(`STRATA_WITH_LOOP`, `loop_adapter.cu`) and the fp8 KV code the patch's
-force-include keeps compiling; `STRATA_Q4_OPT` stays off (its fused router kernel
-is CUDA-only).
-
-Both programs of the component are built. Beside `strata` (the Unsloth GGUF
-builds: `UD-Q4_K_XL`, `UD-IQ4_XS`, `UD-IQ3_XXS`, ...) the package carries
-`strata-q4-lite`, the standalone host of the owner's `.strata` packs (Compact /
-Balanced / Ultra), from its own CMake project (`engine/src/q4lite`) and packaged
-by the same `package_engine.py --shape q4_lite` (it chmods the component's extra
-programs through `shape_engine.extra_programs`). One component, two programs: the
-Terminal picks the one its source needs (`qwen4_family.PROGRAM_BY_SOURCE_BACKEND`,
-`engine_component.program_path`).
-
-That program's `Q4LITE_HIP` lane is written for wave32 RDNA (its defaults key off
-`gcnArchName` `gfx11`/`gfx12`), so the patch makes the gfx906 arch take the
-platform compat layer instead of the wave32 one and define `STRATA_HIP_GFX906`
-instead of `STRATA_WMMA_GFX11`
-(`engine/src/q4lite/CMakeLists.txt`, gated on `Q4LITE_HIP_ARCH MATCHES "gfx906"`):
-the platform layer is the one that maps a CUDA warp onto a logical half of the
-64-lane wavefront (`__shfl_*` width 32, a 32-bit `__ballot_sync` of the caller's
-own half), and `STRATA_HIP_GFX906` is what the shared headers test to keep the
-wave32-only intrinsics out of this compile. Without the define the build stopped at
-`'__builtin_amdgcn_permlanex16' needs target feature gfx10-insts`
-(`engine/src/kernels/cuda/s26_tsum.cuh` and `dflash2.cu` both already carry the
-`STRATA_HIP_GFX906` clause; q4lite's own project simply never set the macro). The
-WMMA bodies are additionally guarded by `__gfx11__`/`__gfx12__` and never selected
-on this card at run time (the host checks `gcnArchName`), so the same sources build
-and the non-WMMA paths run. A wave32 card is unaffected: the new branch is gated on
-the arch name.
-
-The engine is built, packaged and start-checked in the image (`strata --version`,
-`strata --geometry`, `strata-q4-lite --version`, library resolution).
-
-**Verification status.** The GGUF path has run on real gfx906 hardware (2× Radeon
-Pro VII, `UD-Q4_K_XL`; a bench on this test machine reported about 40-45 tok/s
-decode per stream up to 4 concurrent requests). **That is the path this image is
-maintained for**: the Unsloth GGUF builds of Qwen4-35B-A3B and Qwen3.8-Flash-Next
-are what the stacks on the test machine serve, and a GGUF change is what a
-regression here would break first. The `.strata` path has now run on
-a card as well: 2× Radeon Pro VII (gfx906), one card, engine 0.1.77 with
-`Qwen4-35B-A3B-Balanced.strata` and the `PLE-Q4` table. It loads (12.5-18.1 s:
-trunk 2.28 GiB, 6,069 experts in VRAM 11.87 GiB and 4,171 pinned in host memory
-6.34 GiB, the PLE table locked in RAM) and decodes at 26.1-35.8 tok/s. Asked
-`1+1等于几?只回答数字。` through the model's own ChatML framing it answered
-`<think>...</think>2`, correct; repeated runs were token-identical. The GGUF
-sibling in the same component is the one measured at the higher figures above.
-
-Note when testing by hand: `strata-q4-lite --ids` takes raw ids and does **not**
-apply the chat template, so a bare question is continued rather than answered.
-Framing the prompt as `<|im_start|>user\n...<|im_end|>\n<|im_start|>assistant\n`
-is what makes the answers meaningful.
-
-**One card only, for a `.strata` tier.** `strata-q4-lite` parses `--gpu` with
-`atoi`, so `GPUS=0,1` is read as card 0, and it has no cross-card path (no device
-list, no peer code): measured with `GPUS="0,1"` on the pair, card 0 stayed at
-10 MiB and only card 1 loaded. This is not a property of the `.strata` container
-— the format has no notion of cards — but of the program that reads Qwen4's
-tiers. The other readers differ: `strata-hy4` takes `--gpus`/`--layer-split`,
-`strata-ling32` and `strata-q4-lite` do not, and the main `strata` engine (the
-GGUF path) splits layers with `--layer-split auto` — which is what the
-GGUF/Flash-Next stacks on this machine use. A second card therefore sits idle
-for a Qwen4 tier; size the tier for one card.
-
-Context and its cost, measured on one card (the mixers' state grows with the
-window and the expert cache gives way):
-
-| Context | mixers state | experts in VRAM | pinned in host RAM |
-| --- | ---: | ---: | ---: |
-| 32K | 553 MiB | 5,968 (11.70 GiB) | 4,272 (6.50 GiB) |
-| 256K | 3,202 MiB | 4,286 (8.77 GiB) | 5,954 (9.43 GiB) |
-| 512K | 6,228 MiB | 1,951 (4.28 GiB) | 8,289 (13.92 GiB) |
-
-512K is the largest a `.strata` tier takes (`qwen4_fit.MAX_CONTEXT_STRATA`) and
-setup warns it is above the model's 256K training, adding rope scaling. Pictures
-and the draft layer both work on one card at 512K: a picture encoded in 1.09 s
-and was described correctly, and the MTP sidecar loads (203.4 MiB weights,
-254 MiB experts) with `--spec 2`.
-
-Two Terminal display bugs were seen while checking, neither a start failure:
-the Engine panel prints "MTP drafts up to NaN tokens" because it computes
-`(eng.mtp_max || eng.spec) - 1` and this engine's INFO line carries `spec=mtp`
-(a word) and no `mtp_max`; and "Experts in VRAM" is empty because that line
-needs `expert_slots`, which only the qwen35-style engines print — this one
-prints `vram_ranks=`/`host_ranks=` instead (48/207 at 512K, exported by
-`/metrics`). Both are in the upstream Terminal and are reported, not patched.
-
-
-The Hy4-Flash engine (`strata-hy4`) is no longer part of this image. Its gfx906
-kernel routing (the sdot4/fdot2 set, verified on 2× MI50 at the `v0.2.22` preset:
-SQ-128 served correct Chinese at about 10 tok/s decode) lives in the
-`shjszwh/mi50-Strata` fork and upstream PR
-[Niko1221/Strata#7121](https://github.com/Niko1221/Strata/pull/7121); the
-`v0.2.22` preset's images remain on the registry for whoever needs it.
 
 `STRATA_PICTURE_READER` picks the reader the component carries:
 
@@ -278,25 +111,56 @@ card under 24 GB of VRAM, and gfx906 cards are 16 GB (MI50, Radeon VII) or 32 GB
 `Pictures could not be switched on` line), so the CPU reader is required, not
 optional, and the build fails when the reader it was asked for is missing.
 
-Log in to the destination registry and run from this directory:
+## Qwen4-35B-A3B (q4_lite)
 
-```bash
-export STRATA_IMAGE=registry.arkprojects.space/apps/strata-gfx906
-export STRATA_CMAKE_HIP_FLAGS="-mllvm -amdgpu-sched-strategy=max-ilp"
-./build-and-push.image.sh
-```
+Qwen4-35B-A3B is the `qwen4exp` architecture at the `q4_lite` geometry, so its
+engine is the Strata source configured with `-DSTRATA_GEOMETRY=q4_lite`
+(`cmake/strata_geometry.cmake`), built in a second build tree and packaged as the
+shape component `strata-q4-lite` under `components/shapes/q4_lite/engine/`
+(`package_engine.py --shape q4_lite`). The component carries `strata` (the
+Unsloth GGUF builds: `UD-Q4_K_XL`, `UD-IQ4_XS`, `UD-IQ3_XXS`, ...) and the
+picture reader. The Terminal picks it by the model: `FAMILY=qwen4-35b-a3b` runs
+on this component.
 
-## Run
+The `q4_lite` geometry adds the Loop adapter (`STRATA_WITH_LOOP`) and the fp8 KV
+code; `STRATA_Q4_OPT` is off (its fused router kernel is CUDA-only). The engine
+is start-checked in the image (`strata --version`, `strata --geometry` must
+answer `q4_lite`, library resolution), and `package_engine.py` writes the
+`strata_on_main` capability word for the shape package.
 
-[upstream Docker documentation](https://github.com/Niko1221/Strata/blob/v0.2.29/docs/DOCKER.md).
+The `.strata` tiers (Compact / Balanced / Ultra) run on the main `strata` engine
+since upstream 0.2.34; `strata-q4-lite` is not part of this image (upstream's
+packaging refuses it). The Unsloth GGUF builds remain the maintained Qwen4 path
+here. On gfx906 there is no Qwen4 DFlash2 pack support (upstream's DFlash2 card
+list is gfx103x/gfx110x/gfx115x/gfx120x); MTP is the available draft path when a
+sidecar or in-file draft layer is supplied.
 
-`docker-compose.example.yaml` starts the Strata engine (Qwen3.8-Flash-Next);
-`docker-compose.q4lite.example.yaml` starts Qwen4-35B-A3B from the `q4_lite`
-component this image carries (`FAMILY: qwen4-35b-a3b`, the Unsloth GGUF; setup
-prepares the trunk view, the expert pack and the MTP draft runtime on first
-start).
+## Mistral 5 NemoChonk Nano (strata-nemochonk)
 
-### Pictures
+The NemoChonk engine is the shape component `strata-nemochonk`
+(`components/shapes/nemochonk/engine/`), built from `engine/src/nemochonk/hip`
+(target `ncx`, the `.strata` v3.1 runtime) and packaged by
+`tools/packaging/nemochonk/build.py --backend hip --hip-archs gfx906`. It reads
+the `.strata` packs (`NemoChonk-Nano-95B-A7B-Ultra.strata` /
+`Compact.strata`), the `DMTP5` drafter and the `Vision` sidecar, plus the
+`tokenizer/` folder beside the pack (or under
+`<data>/models/nemochonk/tokenizer/`). Model GGUFs are not supported by the
+shipped engine.
+
+gfx906 support is new in this preset and is a compatibility path, not an
+upstream-supported target:
+
+- The engine runs with the platform compat layer (logical 32-lane warps). The
+  RDNA WMMA/FDOT2 kernels are compiled out; prefill linear layers use FP16
+  hipBLAS and the routed-expert path uses the generic per-pair kernels. Expect
+  low prompt speed and unverified numerical parity; see the verification status
+  below.
+- Pictures use the CPU reader (`VISION=cpu`, `--vision-mode cpu`); the GPU vision
+  path needs BF16 GEMM and is not enabled for gfx906.
+- The Terminal's DMTP-5 drafting auto rule does not include gfx906, so drafting
+  is off by default and the drafter is not loaded on this card.
+
+## Pictures
 
 Pictures are on by default and read on the CPU: `strata-vision` needs nothing
 from the ROCm runtime, takes no VRAM from the experts (the GPU reader keeps about
@@ -308,10 +172,11 @@ from the ROCm runtime, takes no VRAM from the experts (the GPU reader keeps abou
   (`terminal/strata_control/pictures.py`): families `qwen`, `coder`, `unsloth` and
   `gyro` read `mmproj-Qwen3.8-Flash-Next-BF16.gguf`, family `swift` reads
   `mmproj-Swift-Qwen3.8-Flash-Next-BF16.gguf`, family `qwen4-35b-a3b` reads
-  `mmproj-BF16.gguf` (`qwen4_family.GGUF_FILES`). A copy of that same file under
-  another name, in the model folder or the folder above it, is accepted (same
-  size, then the pinned SHA-256 is checked); a projector of another model is not
-  used, whatever its name is, and pictures stay off for it.
+  `mmproj-BF16.gguf` (`qwen4_family.GGUF_FILES`). NemoChonk reads its
+  `NemoChonk-Nano-95B-A7B-Vision.strata` sidecar. A projector file of another
+  model is not used, whatever its name is, and pictures stay off for it; a
+  0-byte placeholder in a quant folder is not a valid projector (mount the real
+  file at the expected path instead).
 - The CPU reader is built for an AVX2 baseline (its kernels pick a tier at run
   time), so the machine must be Haswell or newer. An older CPU needs
   `-DSTRATA_PORTABLE=OFF -DSTRATA_ISA_FLOOR=avx` on the CPU build in the
@@ -319,3 +184,43 @@ from the ROCm runtime, takes no VRAM from the experts (the GPU reader keeps abou
 - A running container keeps its prepared settings: after this reader appears,
   the Terminal re-runs setup because the saved settings still say pictures are
   off. When it does not, start once with `VISION=cpu`.
+
+## Run
+
+[upstream Docker documentation](https://github.com/Niko1221/Strata/blob/v0.2.41/docs/DOCKER.md).
+
+`docker-compose.example.yaml` starts the Strata engine (Qwen3.8-Flash-Next);
+`docker-compose.q4lite.example.yaml` starts Qwen4-35B-A3B from the `q4_lite`
+component this image carries (`FAMILY: qwen4-35b-a3b`, the Unsloth GGUF; setup
+prepares the trunk view, the expert pack and the MTP draft runtime on first
+start). NemoChonk uses `FAMILY=nemochonk`, `MODEL=Ultra` (or `Compact`),
+`MODEL_PATH=/models` and a `tokenizer/` folder beside the pack.
+DeepSeek-V4.1-Flash-1214 uses `FAMILY=deepseek41`, `MODEL=GSQ-RCO-IQ1_M` (or
+`GSQ-RCO-IQ1_S` / `GSQ-RCO-IQ2_XXS`), `MODEL_PATH=/models` holding the 5 GGUF
+shards, the Engram GGUF (`DeepSeek-V4.1-Flash-1214-Engram-IQ4_NL.gguf`), the
+DSpark-3 drafter (`dspark-DeepSeek-V4.1-Flash-1214-MXFP4.gguf`) and the
+`mmproj-DeepSeek-V4.1-Flash-1214-BF16.gguf` projector; no pack step is needed.
+
+Log in to the destination registry and run from this directory:
+
+```bash
+export STRATA_IMAGE=registry.arkprojects.space/apps/strata-gfx906
+export STRATA_CMAKE_HIP_FLAGS="-mllvm -amdgpu-sched-strategy=max-ilp"
+./build-and-push.image.sh
+```
+
+### Verification status
+
+- **Qwen3.8-Flash-Next (GGUF and `.strata`)**: the maintained main-engine path;
+  verified on gfx906 with CPU pictures and DFlash2 drafting.
+- **Qwen4-35B-A3B (GGUF)**: the maintained `q4_lite` path; verified on gfx906
+  with CPU pictures and MTP drafting.
+- **Mistral 5 NemoChonk Nano (`strata-nemochonk`)**: compatibility build on
+  gfx906, verified for text and CPU pictures. DMTP-5 drafting is not enabled on
+  this architecture, and the `.strata` runtime loads one GPU. The engine uses
+  the generic expert path and FP16 hipBLAS prefill (no WMMA/FDOT2 kernels), so
+  it is a correctness-first compatibility path, not a performance path.
+- **DeepSeek-V4.1-Flash-1214 (`strata-dsv41`)**: compatibility build on gfx906,
+  verified for text and CPU pictures with DSpark-3 drafting. Large routed-expert
+  sets offload to the CPU lane, so picture prompts may need
+  `--set engine_silence_s=...` raised above the default 300 s.
